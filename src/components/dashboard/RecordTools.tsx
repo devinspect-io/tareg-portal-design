@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import CustomSelect, { type SelectOption } from "@/components/dashboard/CustomSelect";
 import DatePicker from "@/components/dashboard/DatePicker";
+import { MODAL_BODY_PAD, ModalRoomContext, ROOM_TRANSITION, useModalRoomHost } from "@/components/dashboard/modal-room";
 import { useT } from "@/lib/translations";
 
 // ---------- Filters ----------
@@ -129,6 +130,32 @@ export function TextInput({ value, onChange, placeholder, dir, disabled }: { val
   return <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} dir={dir} disabled={disabled} className={`${inputClass} ${disabled ? "cursor-not-allowed opacity-60" : ""}`} />;
 }
 
+/** Password with a Show / Hide toggle (new passwords: never autofilled). */
+export function PasswordInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const { tx } = useT();
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <input
+        type={show ? "text" : "password"}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        dir="ltr"
+        autoComplete="new-password"
+        className={`${inputClass} pe-16`}
+      />
+      <button
+        type="button"
+        onClick={() => setShow((s) => !s)}
+        className="absolute end-2 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-xs font-semibold text-prime-600 hover:bg-prime-50 dark:text-prime-400 dark:hover:bg-neutral-700"
+      >
+        {show ? tx({ en: "Hide", ar: "إخفاء" }) : tx({ en: "Show", ar: "إظهار" })}
+      </button>
+    </div>
+  );
+}
+
 export function NumberInput({ value, onChange, suffix, disabled }: { value: number; onChange: (v: number) => void; suffix?: string; disabled?: boolean }) {
   return (
     <div className="relative">
@@ -169,10 +196,14 @@ export function RecordModal({
 }) {
   const { tx } = useT();
   const [confirming, setConfirming] = useState(false);
+  // Extra height asked for by open dropdowns and calendars (see modal-room):
+  // the body grows by the largest request, animated.
+  const { room, extra } = useModalRoomHost();
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // An open dropdown or calendar handles its own Escape first (defaultPrevented).
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open, onClose]);
@@ -210,7 +241,17 @@ export function RecordModal({
               </button>
             </div>
 
-            <div className="grid gap-4 overflow-y-auto px-6 py-5 sm:grid-cols-2">{children}</div>
+            <ModalRoomContext.Provider value={room}>
+              <motion.div
+                data-modal-body
+                initial={false}
+                animate={{ paddingBottom: MODAL_BODY_PAD + extra }}
+                transition={ROOM_TRANSITION}
+                className="grid gap-4 overflow-y-auto px-6 pt-5 sm:grid-cols-2"
+              >
+                {children}
+              </motion.div>
+            </ModalRoomContext.Provider>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 px-6 py-4 dark:border-neutral-800">
               <div>

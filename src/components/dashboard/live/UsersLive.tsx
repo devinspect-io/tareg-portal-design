@@ -8,7 +8,7 @@ import { motion } from "framer-motion";
 import CustomSelect from "@/components/dashboard/CustomSelect";
 import DataTable, { Badge } from "@/components/dashboard/DataTable";
 import { Block, Page, section, toggleCard, type Stat } from "@/components/dashboard/ModulePage";
-import { EditButton, Field, FilterBar, RecordModal, TextArea, TextInput, Toast, Toggle } from "@/components/dashboard/RecordTools";
+import { EditButton, Field, FilterBar, PasswordInput, RecordModal, TextArea, TextInput, Toast, Toggle } from "@/components/dashboard/RecordTools";
 import { FormError, LiveState, Pager, Refreshing, useDebounced } from "@/components/dashboard/live/LiveKit";
 import { api } from "@/lib/api/client";
 import { fieldErrors } from "@/lib/api/errors";
@@ -30,8 +30,6 @@ const AUDIENCE: Record<"office" | "driver", Bi> = {
 };
 
 const card = "rounded-xl border border-neutral-100 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900";
-const inputClass =
-  "w-full rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-sm text-foreground outline-none transition-colors placeholder:text-neutral-400 focus:border-prime-500 focus:ring-4 focus:ring-prime-500/10 disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-800";
 
 type Tab = "users" | "roles";
 
@@ -75,30 +73,6 @@ function LockIcon() {
   );
 }
 
-function PasswordInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
-  const { tx } = useT();
-  const [show, setShow] = useState(false);
-  return (
-    <div className="relative">
-      <input
-        type={show ? "text" : "password"}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        dir="ltr"
-        autoComplete="new-password"
-        className={`${inputClass} pe-16`}
-      />
-      <button
-        type="button"
-        onClick={() => setShow((s) => !s)}
-        className="absolute end-2 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-xs font-semibold text-prime-600 hover:bg-prime-50 dark:text-prime-400 dark:hover:bg-neutral-700"
-      >
-        {show ? tx({ en: "Hide", ar: "إخفاء" }) : tx({ en: "Show", ar: "إظهار" })}
-      </button>
-    </div>
-  );
-}
 
 function Tabs({ value, onChange, tabs }: { value: Tab; onChange: (t: Tab) => void; tabs: { key: Tab; label: string }[] }) {
   return (

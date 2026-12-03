@@ -8,13 +8,13 @@ import CustomSelect from "@/components/dashboard/CustomSelect";
 import DatePicker from "@/components/dashboard/DatePicker";
 import DataTable, { Badge } from "@/components/dashboard/DataTable";
 import { Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
-import { EditButton, Field, FilterBar, RecordModal, TextInput, Toast } from "@/components/dashboard/RecordTools";
+import { EditButton, Field, FilterBar, PasswordInput, RecordModal, TextInput, Toast, Toggle } from "@/components/dashboard/RecordTools";
 import { FormError, LiveState, Pager, Refreshing, useDebounced } from "@/components/dashboard/live/LiveKit";
 import { api } from "@/lib/api/client";
 import { fieldErrors } from "@/lib/api/errors";
 import { useApi, useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
-import type { ApiDriver, AssignmentBlocker, DriverInput, DriverStatus, Paged } from "@/lib/api/types";
+import type { ApiDriver, ApiRole, AssignmentBlocker, DriverInput, DriverStatus, Paged } from "@/lib/api/types";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
 import { STATUS, fmtDate, type StatusCode } from "@/lib/fleet-data";
 import { useT, type Bi } from "@/lib/translations";
@@ -69,6 +69,15 @@ const EMPTY: Form = {
   status: "active",
 };
 
+/**
+ * App login made together with a new driver (2026-12-03): the same
+ * POST /users the Users screen uses, with a driver-app role and this driver
+ * linked. Drivers only: office accounts stay on the Users screen.
+ */
+type Login = { on: boolean; roleId: string; email: string; password: string };
+const EMPTY_LOGIN: Login = { on: true, roleId: "", email: "", password: "" };
+const MIN_PASSWORD = 8;
+
 /** Saudi mobile in any common spelling to canonical +9665XXXXXXXX, or null. */
 function normalizeSaudiMobile(raw: string): string | null {
   const s = raw.replace(/[\s-]/g, "");
@@ -104,6 +113,11 @@ export default function DriversLive() {
   const { tx, language } = useT();
   const can = useCan();
   const canManage = can("drivers:manage");
+  // Making the login needs the users API and the role list, not just drivers.
+  const canLogin = can("users:manage") && can("roles:view");
+  const roles = useApi(() => (canLogin ? api.get<ApiRole[]>("/roles") : Promise.resolve([] as ApiRole[])), `driver-roles-${canLogin}`);
+  const driverRoles = useMemo(() => (roles.data ?? []).filter((r) => r.audience === "driver"), [roles.data]);
+  const defaultRoleId = (driverRoles.find((r) => r.key === "driver") ?? driverRoles[0])?.id ?? "";
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
@@ -134,6 +148,21 @@ export default function DriversLive() {
   const [formError, setFormError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [login, setLogin] = useState<Login>(EMPTY_LOGIN);
+  // Set when the driver was saved but its login was not: Save then retries the
+  // login only (and keeps the driver's edits), instead of adding a second driver.
+  const [savedDriver, setSavedDriver] = useState<ApiDriver | null>(null);
+  const [loginError, setLoginError] = useState<unknown>(null);
+  const setL = <K extends keyof Login>(k: K, v: Login[K]) => {
+    setLogin((l) => ({ ...l, [k]: v }));
+    setErrors((e) => {
+      const key = `login.${k}`;
+      if (!(key in e)) return e;
+      const { [key]: _drop, ...rest } = e;
+      void _drop;
+      return rest;
+    });
+  };
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => {
     setForm((f) => ({ ...f, [k]: v }));
@@ -157,6 +186,9 @@ export default function DriversLive() {
     setForm(d === "new" ? EMPTY : toForm(d));
     setErrors({});
     setFormError(null);
+    setLogin(EMPTY_LOGIN);
+    setSavedDriver(null);
+    setLoginError(null);
     setModal(d);
   };
   const closeModal = useCallback(() => setModal(null), []);
@@ -165,6 +197,8 @@ export default function DriversLive() {
     list.reload();
     stats.reload();
   };
+
+  const wantsLogin = modal === "new" && canLogin && login.on;
 
   const validate = (): Record<string, string> => {
     const e: Record<string, string> = {};
@@ -181,6 +215,12 @@ export default function DriversLive() {
     }
     if (!form.idExpiry) e.idExpiry = req;
     if (!form.licenseExpiry) e.licenseExpiry = req;
+    if (wantsLogin) {
+      if (!(login.roleId || defaultRoleId)) e["login.roleId"] = req;
+      if (!login.email.trim()) e["login.email"] = req;
+      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(login.email.trim())) e["login.email"] = tx({ en: "Enter a valid email address", ar: "أدخل بريدًا إلكترونيًا صحيحًا" });
+      if (login.password.length < MIN_PASSWORD) e["login.password"] = tx({ en: `Use at least ${MIN_PASSWORD} characters.`, ar: `استخدم ${MIN_PASSWORD} أحرف على الأقل.` });
+    }
     return e;
   };
 
@@ -202,12 +242,41 @@ export default function DriversLive() {
       status: form.status,
     };
     setSaving(true);
+    setLoginError(null);
     try {
       const adding = modal === "new";
-      if (adding) await api.post("/drivers", body);
-      else await api.patch(`/drivers/${(modal as ApiDriver).id}`, body);
+      if (!adding) {
+        await api.patch(`/drivers/${(modal as ApiDriver).id}`, body);
+        setModal(null);
+        setToast(tx({ en: "Driver updated", ar: "تم تحديث السائق" }));
+        refreshAll();
+        return;
+      }
+      // 1. The driver (or, on a retry, the one already saved, with any edits).
+      const driver = savedDriver ? await api.patch<ApiDriver>(`/drivers/${savedDriver.id}`, body) : await api.post<ApiDriver>("/drivers", body);
+      setSavedDriver(driver);
+      // 2. Their app login, linked to that driver.
+      if (wantsLogin) {
+        try {
+          await api.post("/users", {
+            name: body.name,
+            email: login.email.trim().toLowerCase(),
+            phone: body.phone,
+            password: login.password,
+            roleId: login.roleId || defaultRoleId,
+            driverId: driver.id,
+          });
+        } catch (err) {
+          // The driver exists now: keep the form open on the login, say so.
+          const fe = fieldErrors(err);
+          setErrors(Object.fromEntries(Object.entries(fe).map(([k, v]) => [k === "phone" ? "phone" : `login.${k}`, v])));
+          setLoginError(err);
+          refreshAll();
+          return;
+        }
+      }
       setModal(null);
-      setToast(adding ? tx({ en: "Driver added", ar: "تمت إضافة السائق" }) : tx({ en: "Driver updated", ar: "تم تحديث السائق" }));
+      setToast(wantsLogin ? tx({ en: "Driver added with an app login", ar: "تمت إضافة السائق مع حساب دخول للتطبيق" }) : tx({ en: "Driver added", ar: "تمت إضافة السائق" }));
       refreshAll();
     } catch (err) {
       const fe = fieldErrors(err);
@@ -474,6 +543,66 @@ export default function DriversLive() {
             ]}
           />
         </Field>
+        {modal === "new" && !canLogin && (
+          <p className="rounded-lg border border-dashed border-neutral-200 px-3 py-2.5 text-xs text-neutral-500 sm:col-span-2 dark:border-neutral-700 dark:text-neutral-400">
+            {tx({
+              en: "The driver's app login can't be created here: your role needs \"Manage\" on Users and \"View\" on Roles. An admin can give your role these, or add the login later from Users & Roles.",
+              ar: "لا يمكن إنشاء حساب دخول السائق من هنا: يحتاج دورك إلى صلاحية \"إدارة\" للمستخدمين و\"عرض\" للأدوار. يمكن للمسؤول منح دورك هذه الصلاحيات، أو إضافة الحساب لاحقًا من المستخدمين والأدوار.",
+            })}
+          </p>
+        )}
+        {modal === "new" && canLogin && (
+          <>
+            <div className="flex items-center justify-between gap-4 border-t border-neutral-100 pt-4 sm:col-span-2 dark:border-neutral-800">
+              <div>
+                <p className="text-sm font-semibold text-foreground">{tx({ en: "App login", ar: "حساب دخول التطبيق" })}</p>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  {tx({ en: "The driver signs in to the Tareg app with the phone above or this email.", ar: "يسجّل السائق الدخول إلى تطبيق طارق برقم الجوال أعلاه أو بهذا البريد." })}
+                </p>
+              </div>
+              <Toggle checked={login.on} onChange={(v) => setL("on", v)} label={tx({ en: "Create an app login", ar: "إنشاء حساب دخول للتطبيق" })} />
+            </div>
+            {login.on && (
+              <>
+                <Field label={tx({ en: "Role", ar: "الدور" })}>
+                  {driverRoles.length ? (
+                    <CustomSelect
+                      value={login.roleId || defaultRoleId}
+                      onChange={(v) => setL("roleId", v)}
+                      options={driverRoles.map((r) => ({ value: r.id, label: tx(r.name) }))}
+                    />
+                  ) : (
+                    <p className="rounded-lg bg-neutral-50 px-3 py-2.5 text-sm text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                      {roles.loading
+                        ? tx({ en: "Loading roles…", ar: "جارٍ تحميل الأدوار…" })
+                        : tx({ en: "No driver role yet. Add one in Users & Roles.", ar: "لا يوجد دور للسائقين بعد. أضفه من المستخدمين والأدوار." })}
+                    </p>
+                  )}
+                  <FieldError message={errors["login.roleId"]} />
+                </Field>
+                <Field label={tx({ en: "Email", ar: "البريد الإلكتروني" })}>
+                  <TextInput value={login.email} onChange={(v) => setL("email", v)} placeholder="driver@company.sa" dir="ltr" />
+                  <FieldError message={errors["login.email"]} />
+                </Field>
+                <Field label={tx({ en: "Password", ar: "كلمة المرور" })}>
+                  <PasswordInput value={login.password} onChange={(v) => setL("password", v)} placeholder={tx({ en: `At least ${MIN_PASSWORD} characters`, ar: `${MIN_PASSWORD} أحرف على الأقل` })} />
+                  <FieldError message={errors["login.password"]} />
+                </Field>
+              </>
+            )}
+          </>
+        )}
+        {savedDriver && loginError ? (
+          <div className="space-y-2 sm:col-span-2">
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+              {tx({
+                en: "The driver is saved, but the app login was not created. Fix the login details and save again, or close and add it later from Users & Roles.",
+                ar: "تم حفظ السائق، لكن لم يتم إنشاء حساب الدخول. صحّح بيانات الدخول واحفظ مرة أخرى، أو أغلق وأضفه لاحقًا من المستخدمين والأدوار.",
+              })}
+            </p>
+            <FormError error={loginError} />
+          </div>
+        ) : null}
         <FormError error={formError} />
       </RecordModal>
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { useModalRoom } from "@/components/dashboard/modal-room";
 
 export type SelectOption = string | { value: string; label: string };
 
@@ -31,6 +32,9 @@ export default function CustomSelect({
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Inside a form modal, the modal grows to fit the open list (no scrolling to reach it).
+  useModalRoom(open, rootRef, listRef);
   const items = options.map(norm);
   const selectedLabel = items.find((o) => o.value === value)?.label;
 
@@ -42,13 +46,18 @@ export default function CustomSelect({
       }
     }
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      // Escape closes only this popover: the surrounding RecordModal skips a
+      // handled Escape, so the form (and what was typed) stays open.
+      e.preventDefault();
+      setOpen(false);
     }
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
+    // Capture phase: runs before the modal's own Escape handler.
+    document.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [open]);
 
@@ -89,6 +98,7 @@ export default function CustomSelect({
       <AnimatePresence>
         {open && (
           <motion.ul
+            ref={listRef}
             role="listbox"
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}

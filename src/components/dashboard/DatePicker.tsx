@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { useModalRoom } from "@/components/dashboard/modal-room";
 import { useT } from "@/lib/translations";
 import type { Language } from "@/lib/useLanguage";
 
@@ -96,6 +97,9 @@ export default function DatePicker({ id, value, onChange }: DatePickerProps) {
     return new Date(base.getFullYear(), base.getMonth(), 1);
   });
   const rootRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  // Inside a form modal, the modal grows to fit the open calendar.
+  useModalRoom(open, rootRef, popRef);
 
   useEffect(() => {
     if (!open) return;
@@ -105,13 +109,18 @@ export default function DatePicker({ id, value, onChange }: DatePickerProps) {
       }
     }
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      // Escape closes only this popover: the surrounding RecordModal skips a
+      // handled Escape, so the form (and what was typed) stays open.
+      e.preventDefault();
+      setOpen(false);
     }
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
+    // Capture phase: runs before the modal's own Escape handler.
+    document.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [open]);
 
@@ -154,6 +163,7 @@ export default function DatePicker({ id, value, onChange }: DatePickerProps) {
       <AnimatePresence>
         {open && (
           <motion.div
+            ref={popRef}
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.98 }}

@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import Loader from "@/components/Loader";
 import { Field, TextArea } from "@/components/dashboard/RecordTools";
+import { MODAL_BODY_PAD, ModalRoomContext, ROOM_TRANSITION, useModalRoomHost } from "@/components/dashboard/modal-room";
 import { ApiError, api } from "@/lib/api/client";
 import { errorText } from "@/lib/api/errors";
 import { useApi } from "@/lib/api/hooks";
@@ -123,7 +124,8 @@ export const ghostBtn =
 export function Dialog({ title, onClose, wide = false, z = "z-50", children }: { title: string; onClose: () => void; wide?: boolean; z?: string; children: React.ReactNode }) {
   const { tx } = useT();
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // An open dropdown or calendar handles its own Escape first (defaultPrevented).
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -264,6 +266,8 @@ export function ActionDialog({
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // A dropdown or calendar added to an action form grows the dialog to fit (modal-room).
+  const { room, extra } = useModalRoomHost();
   // After a 409 the action no longer applies: only the way out is offered.
   const [stale, setStale] = useState(false);
   const trimmed = value.trim();
@@ -287,12 +291,17 @@ export function ActionDialog({
 
   return (
     <Dialog z="z-[55]" onClose={busy ? () => {} : onClose} title={title}>
-      <form
+      <ModalRoomContext.Provider value={room}>
+      <motion.form
+        data-modal-body
+        initial={false}
+        animate={{ paddingBottom: MODAL_BODY_PAD + extra }}
+        transition={ROOM_TRANSITION}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
-        className="space-y-4 overflow-y-auto px-5 py-5"
+        className="space-y-4 overflow-y-auto px-5 pt-5"
       >
         <div className="text-sm text-neutral-600 dark:text-neutral-300">{summary}</div>
         {note && <div className="rounded-lg bg-prime-50 px-3 py-2.5 text-sm text-prime-800 dark:bg-prime-950/50 dark:text-prime-200">{note}</div>}
@@ -318,7 +327,8 @@ export function ActionDialog({
             </button>
           )}
         </div>
-      </form>
+      </motion.form>
+      </ModalRoomContext.Provider>
     </Dialog>
   );
 }
