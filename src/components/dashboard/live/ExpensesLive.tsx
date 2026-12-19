@@ -1,5 +1,9 @@
 "use client";
 
+// PARKED (client decision): expense invoices are no longer built from maintenance
+// records. Replaced by live/InvoicesLive.tsx (manual invoices with the supplier PDF).
+// To preview, swap InvoicesLive back to this in FleetModules' module switch.
+
 // Expense Invoices: there is no expenses module in the API. This section reads
 // the maintenance records (GET /maintenance): vendor, cost, category and the
 // invoice photos or PDFs the driver attached. Filters from, to, vehicleId and

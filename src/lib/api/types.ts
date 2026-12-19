@@ -58,7 +58,16 @@ export type Session = {
 // ---------- Fleet ----------
 
 export type RecordSummary = { id: string; name: Bi; employeeNo: string };
-export type VehicleSummary = { id: string; plateNumber: string; make: Bi; model: Bi };
+export type VehicleSummary = {
+  id: string;
+  plateNumber: string;
+  make: Bi;
+  model: Bi;
+  /** Optional on older API builds. */
+  plateNumberAr?: string | null;
+  /** The vehicle photo (file id), or null. */
+  photoFileId?: string | null;
+};
 
 export type VehicleStatus = "active" | "inMaintenance" | "brokenDown" | "inactive";
 export type RegistrationType = "private" | "privateTransport" | "heavyEquipment";
@@ -66,6 +75,10 @@ export type MoiStatus = "valid" | "expired" | "none";
 
 export type ApiVehicle = Entity & {
   plateNumber: string;
+  /** Arabic side of the plate: optional, unique, searchable. Extra spaces are collapsed by the API. */
+  plateNumberAr: string | null;
+  /** The vehicle photo (a file id uploaded by the same user), or null. */
+  photoFileId: string | null;
   registrationType: RegistrationType;
   make: Bi;
   model: Bi;
@@ -78,6 +91,7 @@ export type ApiVehicle = Entity & {
   ownershipDate: string | null;
   registrationIssueDate: string;
   registrationExpiry: string;
+  /** Required on create and can't be cleared on update; older records may still hold null. */
   inspectionExpiry: string | null;
   inspectionStatus: MoiStatus;
   insuranceStatus: MoiStatus;
@@ -170,7 +184,8 @@ export type ApiApproval = Entity & {
   type: ApprovalType;
   driverId: string;
   vehicleId: string;
-  amount: number;
+  /** Optional on newer requests (null when the driver left it out). */
+  amount: number | null;
   note: string;
   /** File ids of what needs the work (e.g. the damaged part). May be empty. */
   photos: string[];
@@ -187,10 +202,18 @@ export type ApiApproval = Entity & {
   vehicle: VehicleSummary | null;
   driver: RecordSummary | null;
   waitingOn: "assistant" | "fleetManager" | null;
+  /** Where the driver takes the vehicle, set (optionally) on approve. A later approver's supplier replaces an earlier one. */
+  supplier: ApprovalSupplier | null;
   canApprove: boolean;
   canReject: boolean;
   canClose: boolean;
 };
+
+/** `lat` and `lng` come together or not at all. */
+export type ApprovalSupplier = { name: string; address: string | null; lat: number | null; lng: number | null };
+
+/** POST /approvals/:id/close ("Completed"): at least one is required unless the request is an expense claim. */
+export type CloseApprovalBody = { nextServiceKm?: number; nextServiceDate?: string };
 
 export type IncidentStatus = "open" | "inProgress" | "closed";
 
@@ -234,7 +257,7 @@ export type ApiMaintenance = Entity & {
   driver: RecordSummary | null;
 };
 
-/** Fields staff can correct while a record is in progress. */
+/** PARKED: PATCH /maintenance/:id is gone (404) since 2026-12-15; records are created by "Completed" on the request. */
 export type MaintenancePatch = Partial<Pick<ApiMaintenance, "description" | "vendor" | "cost" | "nextServiceDate" | "nextServiceKm">>;
 
 export type ServiceDue = "overdue" | "dueSoon" | "scheduled";
@@ -289,6 +312,12 @@ export type ApiViolation = Entity & {
   vehicle: VehicleSummary | null;
   driver: RecordSummary | null;
 };
+
+/**
+ * A violation recorded by the office (POST /violations, needs violations:manage).
+ * `vehicleId` defaults to the driver's current vehicle, `date` to today (never in the future).
+ */
+export type NewViolation = { driverId: string; vehicleId?: string; date?: string; type: string; location: string; fine: number; photos?: string[] };
 
 export type ComplianceDocument = "license" | "nationalId" | "iqama" | "registration" | "insurance" | "inspection";
 
@@ -399,3 +428,28 @@ export type ApiDashboardSummary = {
     byMonth: { month: string; planned: number; emergency: number }[];
   } | null;
 };
+
+// ---------- Not on the API yet (backend asks): the portal is built ahead ----------
+
+export type ExpenseCategory = "maintenance" | "spareParts" | "tyres" | "battery" | "repair" | "other";
+
+/** A supplier's invoice entered by hand (POST /expenses), with the supplier's PDF attached. Not linked to maintenance. */
+export type ApiExpense = Entity & {
+  ref: string;
+  date: string;
+  supplierName: string;
+  invoiceNo: string;
+  amount: number;
+  category: ExpenseCategory;
+  vehicleId: string | null;
+  note: string | null;
+  /** File ids (the supplier's invoice PDF, or photos). */
+  files: string[];
+  vehicle: VehicleSummary | null;
+};
+
+export type NewExpense = Pick<ApiExpense, "date" | "supplierName" | "invoiceNo" | "amount" | "category" | "vehicleId" | "note" | "files">;
+
+
+/** A message the office sends to drivers' apps (POST /notifications). */
+export type NewDriverNotification = { audience: "all" | "drivers"; driverIds: string[]; title: string; body: string };

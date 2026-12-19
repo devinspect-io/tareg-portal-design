@@ -246,6 +246,8 @@ export function ActionDialog({
   confirm,
   tone = "info",
   text,
+  fields,
+  fieldsValid = true,
   run,
   onClose,
   onDone,
@@ -258,6 +260,10 @@ export function ActionDialog({
   confirm: string;
   tone?: ActionTone;
   text?: { label: string; hint?: string; required?: boolean; max: number };
+  /** More form fields above the text box (their state lives with the caller). */
+  fields?: React.ReactNode;
+  /** False keeps the confirm button disabled while `fields` is incomplete. */
+  fieldsValid?: boolean;
   run: (text: string) => Promise<unknown>;
   onClose: () => void;
   onDone: (result: unknown, stale: boolean) => void;
@@ -271,7 +277,7 @@ export function ActionDialog({
   // After a 409 the action no longer applies: only the way out is offered.
   const [stale, setStale] = useState(false);
   const trimmed = value.trim();
-  const canSend = !busy && !stale && (!text || ((!text.required || trimmed.length > 0) && trimmed.length <= text.max));
+  const canSend = !busy && !stale && fieldsValid && (!text || ((!text.required || trimmed.length > 0) && trimmed.length <= text.max));
 
   async function submit() {
     if (!canSend) return;
@@ -305,6 +311,7 @@ export function ActionDialog({
       >
         <div className="text-sm text-neutral-600 dark:text-neutral-300">{summary}</div>
         {note && <div className="rounded-lg bg-prime-50 px-3 py-2.5 text-sm text-prime-800 dark:bg-prime-950/50 dark:text-prime-200">{note}</div>}
+        {fields && !stale && <div className="grid gap-4 sm:grid-cols-2">{fields}</div>}
         {text && !stale && (
           <Field label={text.label} wide>
             <TextArea value={value} onChange={setValue} />

@@ -205,7 +205,7 @@ export const NAV_SECTIONS: NavSection[] = [
     title: { en: "Records", ar: "السجلات" },
     items: [
       { key: "history", icon: "history", label: { en: "Vehicle & Driver History", ar: "سجل المركبات والسائقين" } },
-      { key: "reports", icon: "chart", label: { en: "Reports", ar: "التقارير" }, mock: true },
+      { key: "reports", icon: "chart", label: { en: "Reports", ar: "التقارير" } },
     ],
   },
   {

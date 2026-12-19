@@ -3,8 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
-import Image from "next/image";
-import logo from "@/assets/logo-dark-bg.png";
+import BrandLogo from "@/components/BrandLogo";
 
 const NAV_LINKS = [
   { label: "Services", href: "#services", hasChildren: true },
@@ -71,10 +70,7 @@ export default function Header() {
     >
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4 md:px-8">
         <Link href="/" className="flex items-center gap-2.5 text-white">
-          <Image src={logo} alt="" width={34} height={29} className="h-[29px] w-auto" priority />
-          <span className="text-lg leading-none font-[family-name:var(--font-display)] font-bold">
-            Tareg
-          </span>
+          <BrandLogo tone="onDark" height={34} priority />
         </Link>
 
         <nav className="hidden items-center gap-8 lg:flex">

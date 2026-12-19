@@ -94,6 +94,7 @@ function TireTracks({ className }: { className?: string }) {
 }
 
 /**
+ * PARKED (2026-12-12): no longer rendered; the client asked for a cleaner sign-in page.
  * Animated route scene behind the login card: spinning wheel + gear,
  * motion streaks, tire tracks, a dashed route strip, and soft blue/orange blobs.
  */

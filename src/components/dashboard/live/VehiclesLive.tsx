@@ -1,7 +1,10 @@
 "use client";
 
 // Vehicles register on the real API: filtered/paged list, MOI-field create and
-// edit, delete. Contract: tareg-backend src/modules/vehicles/vehicles.service.ts.
+// edit, delete. Contract: tareg-backend src/modules/vehicles/vehicles.service.ts
+// plus the 2026-12-15 changes: vehicle photo (`photoFileId`, uploaded to the
+// files service first), the Arabic plate (`plateNumberAr`, optional, unique)
+// and a required inspection expiry.
 
 import { useMemo, useState } from "react";
 import CustomSelect from "@/components/dashboard/CustomSelect";
@@ -9,15 +12,18 @@ import DatePicker from "@/components/dashboard/DatePicker";
 import DataTable, { Badge } from "@/components/dashboard/DataTable";
 import { Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
 import { EditButton, Field, FilterBar, NumberInput, RecordModal, TextInput, Toast } from "@/components/dashboard/RecordTools";
+import { FileView } from "@/components/dashboard/live/Evidence";
+import { PhotoUploadField } from "@/components/dashboard/live/FileUpload";
 import { FormError, LiveState, Pager, Refreshing, useDebounced } from "@/components/dashboard/live/LiveKit";
-import { api } from "@/lib/api/client";
-import { fieldErrors } from "@/lib/api/errors";
+import { ApiError, api } from "@/lib/api/client";
+import { errorText, fieldErrors } from "@/lib/api/errors";
 import { useApi, useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
 import type { ApiVehicle, DocStatus, MoiStatus, RegistrationType, VehicleStatus } from "@/lib/api/types";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
 import { STATUS, fmtDate, fmtKm } from "@/lib/fleet-data";
 import { useT, type Bi } from "@/lib/translations";
+import { BODY_TYPES, REGISTRATION_TYPES, VEHICLE_COLORS, VEHICLE_MAKES, VEHICLE_YEARS, plateToArabic, plateToEnglish } from "@/lib/vehicle-catalog";
 
 const PAGE_SIZE = 20;
 
@@ -28,12 +34,6 @@ const STATUS_OPTIONS: { value: VehicleStatus; label: Bi }[] = [
   { value: "inMaintenance", label: { en: "In maintenance", ar: "في الصيانة" } },
   { value: "brokenDown", label: { en: "Broken down", ar: "معطلة" } },
   { value: "inactive", label: { en: "Inactive", ar: "غير نشطة" } },
-];
-
-const REGISTRATION_TYPES: { value: RegistrationType; label: Bi }[] = [
-  { value: "private", label: { en: "Private", ar: "خاص" } },
-  { value: "privateTransport", label: { en: "Private transport", ar: "نقل خاص" } },
-  { value: "heavyEquipment", label: { en: "Heavy equipment", ar: "معدات ثقيلة" } },
 ];
 
 const VEHICLE_STATES: { value: "valid" | "invalid"; label: Bi }[] = [
@@ -90,6 +90,10 @@ const SORTS: { value: string; label: Bi }[] = [
 type BiForm = { en: string; ar: string };
 type Form = {
   plateNumber: string;
+  /** Arabic side of the plate (optional). Filled in from the English side until edited by hand, and the other way round. */
+  plateNumberAr: string;
+  /** Vehicle photo (file id), or null. */
+  photoFileId: string | null;
   registrationType: RegistrationType;
   make: BiForm;
   model: BiForm;
@@ -103,6 +107,9 @@ type Form = {
   registrationIssueDate: string;
   registrationExpiry: string;
   inspectionExpiry: string;
+  /** Portal-only helpers: pick the inspection date and validity, the expiry is worked out from them. */
+  inspectionDate: string;
+  inspectionYears: string;
   inspectionStatus: MoiStatus;
   insuranceStatus: MoiStatus;
   insuranceExpiry: string;
@@ -118,6 +125,8 @@ const emptyBi = (): BiForm => ({ en: "", ar: "" });
 
 const emptyForm = (): Form => ({
   plateNumber: "",
+  plateNumberAr: "",
+  photoFileId: null,
   registrationType: "private",
   make: emptyBi(),
   model: emptyBi(),
@@ -131,6 +140,8 @@ const emptyForm = (): Form => ({
   registrationIssueDate: "",
   registrationExpiry: "",
   inspectionExpiry: "",
+  inspectionDate: "",
+  inspectionYears: "2",
   inspectionStatus: "none",
   insuranceStatus: "none",
   insuranceExpiry: "",
@@ -145,6 +156,8 @@ const emptyForm = (): Form => ({
 function toForm(v: ApiVehicle): Form {
   return {
     plateNumber: v.plateNumber,
+    plateNumberAr: v.plateNumberAr ?? "",
+    photoFileId: v.photoFileId ?? null,
     registrationType: v.registrationType,
     make: { ...v.make },
     model: { ...v.model },
@@ -158,6 +171,8 @@ function toForm(v: ApiVehicle): Form {
     registrationIssueDate: v.registrationIssueDate,
     registrationExpiry: v.registrationExpiry,
     inspectionExpiry: v.inspectionExpiry ?? "",
+    inspectionDate: "",
+    inspectionYears: "2",
     inspectionStatus: v.inspectionStatus,
     insuranceStatus: v.insuranceStatus,
     insuranceExpiry: v.insuranceExpiry ?? "",
@@ -177,6 +192,8 @@ function toBody(f: Form, cities: Bi[], withMileage: boolean) {
   const trimBi = (b: BiForm) => ({ en: b.en.trim(), ar: b.ar.trim() });
   return {
     plateNumber: f.plateNumber.trim(),
+    plateNumberAr: f.plateNumberAr.replace(/\s+/g, " ").trim() || null,
+    photoFileId: f.photoFileId,
     registrationType: f.registrationType,
     make: trimBi(f.make),
     model: trimBi(f.model),
@@ -189,7 +206,7 @@ function toBody(f: Form, cities: Bi[], withMileage: boolean) {
     ownershipDate: f.ownershipDate || null,
     registrationIssueDate: f.registrationIssueDate,
     registrationExpiry: f.registrationExpiry,
-    inspectionExpiry: f.inspectionExpiry || null,
+    inspectionExpiry: f.inspectionExpiry,
     inspectionStatus: f.inspectionStatus,
     insuranceStatus: f.insuranceStatus,
     insuranceExpiry: f.insuranceExpiry || null,
@@ -227,19 +244,26 @@ function DocCell({ doc }: { doc: DocStatus }) {
   );
 }
 
-/** Two side-by-side inputs: English and Arabic. */
-function BiInput({ label, value, onChange, error }: { label: Bi; value: BiForm; onChange: (v: BiForm) => void; error?: string }) {
-  const { tx } = useT();
-  return (
-    <Field label={tx(label)} wide>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <TextInput value={value.en} onChange={(en) => onChange({ ...value, en })} placeholder="English" dir="ltr" />
-        <TextInput value={value.ar} onChange={(ar) => onChange({ ...value, ar })} placeholder="العربية" dir="rtl" />
-      </div>
-      <Err msg={error} />
-    </Field>
-  );
+/** "2024-02-29" + 2 years -> "2026-02-28" (clamped to the month's last day). */
+function addYears(iso: string, years: number) {
+  const [y, mo, d] = iso.split("-").map(Number);
+  const last = new Date(Date.UTC(y + years, mo, 0)).getUTCDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${y + years}-${pad(mo)}-${pad(Math.min(d, last))}`;
 }
+
+/** Pick-list options from `{ en, ar }` pairs, plus the record's own value when it is not on the list. */
+function biOptions(list: Bi[], current: BiForm, tx: (b: Bi) => string) {
+  const extra = current.en && !list.some((b) => b.en === current.en) ? [current] : [];
+  return [...list, ...extra].map((b) => ({ value: b.en, label: tx(b) }));
+}
+
+const NO_BODY = "__none";
+
+const INSPECTION_YEARS: { value: string; label: Bi }[] = [
+  { value: "2", label: { en: "2 years", ar: "سنتان" } },
+  { value: "3", label: { en: "3 years", ar: "3 سنوات" } },
+];
 
 // ---------- Screen ----------
 
@@ -292,25 +316,76 @@ export default function VehiclesLive() {
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
 
+  // Typing either plate side fills in the other while that side is empty or
+  // still holds the auto-filled value; once edited by hand it is left alone.
+  const setPlateEn = (v: string) =>
+    setForm((f) => {
+      const auto = !f.plateNumberAr.trim() || f.plateNumberAr === plateToArabic(f.plateNumber);
+      return { ...f, plateNumber: v.toUpperCase(), plateNumberAr: auto ? plateToArabic(v) : f.plateNumberAr };
+    });
+  const setPlateAr = (v: string) =>
+    setForm((f) => {
+      const auto = !f.plateNumber.trim() || f.plateNumber === plateToEnglish(f.plateNumberAr);
+      return { ...f, plateNumberAr: v, plateNumber: auto ? plateToEnglish(v) : f.plateNumber };
+    });
+
+  // Make / model / body type come from pick lists (no free typing).
+  const makeEntry = VEHICLE_MAKES.find((e) => e.make.en === form.make.en);
+  const makeOptions = biOptions(
+    VEHICLE_MAKES.map((e) => e.make),
+    form.make,
+    tx,
+  );
+  const modelOptions = biOptions(makeEntry?.models ?? [], form.model, tx);
+  const bodyOptions = [{ value: NO_BODY, label: tx({ en: "Not set", ar: "غير محدد" }) }, ...biOptions(BODY_TYPES, form.bodyType, tx)];
+  const colorOptions = biOptions(VEHICLE_COLORS, form.primaryColor, tx);
+  const yearOptions = [
+    ...VEHICLE_YEARS.map(String),
+    ...(form.manufactureYear && !VEHICLE_YEARS.map(String).includes(form.manufactureYear) ? [form.manufactureYear] : []),
+  ]
+    .sort((a, b) => Number(b) - Number(a))
+    .map((y) => ({ value: y, label: y }));
+  const pickColor = (en: string) => {
+    const color = VEHICLE_COLORS.find((x) => x.en === en);
+    if (color) set("primaryColor", { ...color });
+  };
+  const pickMake = (en: string) => {
+    const entry = VEHICLE_MAKES.find((e) => e.make.en === en);
+    if (!entry) return;
+    setForm((f) => (f.make.en === en ? f : { ...f, make: { ...entry.make }, model: emptyBi() }));
+  };
+  const pickModel = (en: string) => {
+    const model = makeEntry?.models.find((x) => x.en === en);
+    if (model) set("model", { ...model });
+  };
+  const pickBody = (en: string) => {
+    if (en === NO_BODY) return set("bodyType", emptyBi());
+    const body = BODY_TYPES.find((x) => x.en === en);
+    if (body) set("bodyType", { ...body });
+  };
+
+  // Inspection: date + validity (2 or 3 years) work out the expiry.
+  const setInspection = (date: string, years: string) =>
+    setForm((f) => ({ ...f, inspectionDate: date, inspectionYears: years, inspectionExpiry: date ? addYears(date, Number(years)) : f.inspectionExpiry }));
+
   // ----- Validation (mirrors the backend rules) -----
   const errors = useMemo(() => {
     const e: Record<string, string> = {};
     const req = tx({ en: "Required", ar: "مطلوب" });
-    const both = tx({ en: "Fill in English and Arabic", ar: "أدخل الاسم بالإنجليزية والعربية" });
-    const biReq = (k: "make" | "model" | "primaryColor") => {
-      if (!form[k].en.trim() || !form[k].ar.trim()) e[k] = both;
-    };
+    const pick = tx({ en: "Choose from the list", ar: "اختر من القائمة" });
+    if (!form.make.en.trim()) e.make = pick;
+    if (!form.model.en.trim()) e.model = pick;
+    if (!form.primaryColor.en.trim()) e.primaryColor = pick;
     const plate = form.plateNumber.trim();
     if (!plate) e.plateNumber = req;
     else if (plate.length > 20) e.plateNumber = tx({ en: "At most 20 characters", ar: "20 خانة كحد أقصى" });
-    biReq("make");
-    biReq("model");
-    biReq("primaryColor");
+    if (form.plateNumberAr.trim().length > 20) e.plateNumberAr = tx({ en: "At most 20 characters", ar: "20 خانة كحد أقصى" });
     const year = Number(form.manufactureYear);
     const maxYear = new Date().getFullYear() + 1;
-    if (!form.manufactureYear.trim()) e.manufactureYear = req;
+    if (!form.manufactureYear.trim()) e.manufactureYear = pick;
     else if (!Number.isInteger(year) || year < 1950 || year > maxYear) e.manufactureYear = tx({ en: `Between 1950 and ${maxYear}`, ar: `بين 1950 و${maxYear}` });
     if (!/^\d{5,12}$/.test(form.sequenceNumber.trim())) e.sequenceNumber = tx({ en: "5 to 12 digits", ar: "من 5 إلى 12 رقمًا" });
+    // Same rule as the API: exactly 17 characters, 5 to 17 for heavy equipment.
     const vin = form.vin.trim();
     if (!vin) e.vin = req;
     else if (form.registrationType === "heavyEquipment") {
@@ -318,9 +393,7 @@ export default function VehiclesLive() {
     } else if (vin.length !== 17) e.vin = tx({ en: "Must be exactly 17 characters", ar: "يجب أن يكون 17 خانة بالضبط" });
     if (!form.registrationIssueDate) e.registrationIssueDate = req;
     if (!form.registrationExpiry) e.registrationExpiry = req;
-    const hasEn = form.bodyType.en.trim() !== "";
-    const hasAr = form.bodyType.ar.trim() !== "";
-    if (hasEn !== hasAr) e.bodyType = both;
+    if (!form.inspectionExpiry) e.inspectionExpiry = req;
     const uid = form.actualUserIdNumber.trim();
     if (uid && !/^[12]\d{9}$/.test(uid)) e.actualUserIdNumber = tx({ en: "10 digits starting with 1 or 2", ar: "10 أرقام تبدأ بـ 1 أو 2" });
     if (!form.cityEn) e.city = req;
@@ -357,8 +430,14 @@ export default function VehiclesLive() {
     if (!saving) setModal(null);
   };
 
+  // Codes that belong to one field are shown under it too.
   const onFail = (e: unknown) => {
-    setServerErrors(fieldErrors(e));
+    const byField = fieldErrors(e);
+    if (e instanceof ApiError) {
+      const code: Record<string, string> = { PLATE_AR_TAKEN: "plateNumberAr", PLATE_TAKEN: "plateNumber", FILE_NOT_FOUND: "photoFileId", SEQUENCE_NUMBER_TAKEN: "sequenceNumber", VIN_TAKEN: "vin" };
+      if (code[e.code]) byField[code[e.code]] = errorText(e, tx);
+    }
+    setServerErrors(byField);
     setSaveError(e);
   };
 
@@ -421,7 +500,9 @@ export default function VehiclesLive() {
   const docExpiry = (d: DocStatus) => d.expiry ?? "";
   const docState = (d: DocStatus) => (d.status ? tx(STATUS[d.status].label) : "");
   const exportColumns: ExportColumn<ApiVehicle>[] = [
-    { header: { en: "Plate", ar: "اللوحة" }, value: (v) => v.plateNumber },
+    { header: { en: "Plate (English)", ar: "اللوحة (إنجليزي)" }, value: (v) => v.plateNumber },
+    { header: { en: "Plate (Arabic)", ar: "اللوحة (عربي)" }, value: (v) => v.plateNumberAr ?? "" },
+    { header: { en: "Unique number", ar: "الرقم المميز" }, value: (v) => v.sequenceNumber },
     { header: { en: "Make", ar: "الشركة" }, value: (v) => tx(v.make) },
     { header: { en: "Model", ar: "الطراز" }, value: (v) => tx(v.model) },
     { header: { en: "Year", ar: "السنة" }, value: (v) => v.manufactureYear },
@@ -469,7 +550,7 @@ export default function VehiclesLive() {
           <FilterBar
             search={search}
             onSearch={withReset(setSearch)}
-            searchPlaceholder={tx({ en: "Search plate, VIN, sequence, make, model or user", ar: "ابحث بالوحة أو الهيكل أو التسلسلي أو الشركة أو المستخدم" })}
+            searchPlaceholder={tx({ en: "Search plate, VIN, unique number, make, model or user", ar: "ابحث باللوحة أو الهيكل أو الرقم المميز أو الشركة أو المستخدم" })}
             filters={[
               {
                 label: tx({ en: "All statuses", ar: "كل الحالات" }),
@@ -528,8 +609,30 @@ export default function VehiclesLive() {
               rows={list.items.map((v) => ({
                 key: v.id,
                 cells: [
-                  <span key="p" dir="ltr" className="inline-block font-semibold text-foreground">
-                    {v.plateNumber}
+                  <span key="p" className="flex items-center gap-2.5">
+                    <span className="block h-9 w-12 shrink-0 overflow-hidden rounded-md border border-neutral-200 bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800">
+                      {v.photoFileId ? (
+                        <FileView id={v.photoFileId} size="thumb" className="h-full w-full" />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center text-neutral-300 dark:text-neutral-600">
+                          <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 13l2-5a2 2 0 0 1 1.9-1.4h10.2A2 2 0 0 1 19 8l2 5v4a1 1 0 0 1-1 1h-1.5M3 13v4a1 1 0 0 0 1 1h1.5M3 13h18" />
+                            <circle cx={7.5} cy={17.5} r={1.8} />
+                            <circle cx={16.5} cy={17.5} r={1.8} />
+                          </svg>
+                        </span>
+                      )}
+                    </span>
+                    <span className="inline-flex flex-col leading-tight">
+                      <span dir="ltr" className="font-semibold text-foreground">
+                        {v.plateNumber}
+                      </span>
+                      {v.plateNumberAr && (
+                        <span dir="rtl" className="text-xs text-neutral-500 dark:text-neutral-400">
+                          {v.plateNumberAr}
+                        </span>
+                      )}
+                    </span>
                   </span>,
                   `${tx(v.make)} ${tx(v.model)}`,
                   v.manufactureYear,
@@ -559,21 +662,55 @@ export default function VehiclesLive() {
       >
         <FormError error={saveError} />
 
+        <PhotoUploadField
+          label={tx({ en: "Vehicle photo (optional)", ar: "صورة المركبة (اختياري)" })}
+          value={form.photoFileId}
+          onChange={(id) => {
+            set("photoFileId", id);
+            setServerErrors((errs) => {
+              const rest = { ...errs };
+              delete rest.photoFileId;
+              return rest;
+            });
+          }}
+          error={serverErrors.photoFileId}
+        />
+
         <Section title={tx({ en: "Registration", ar: "التسجيل" })} />
-        <Field label={tx({ en: "Plate number", ar: "رقم اللوحة" })}>
-          <TextInput value={form.plateNumber} onChange={(v) => set("plateNumber", v)} dir="ltr" />
+        <Field label={tx({ en: "Plate number (English)", ar: "رقم اللوحة (إنجليزي)" })}>
+          <TextInput value={form.plateNumber} onChange={setPlateEn} placeholder="RHS 6195" dir="ltr" />
           <Err msg={shown("plateNumber")} />
+        </Field>
+        <Field label={tx({ en: "Plate number (Arabic)", ar: "رقم اللوحة (عربي)" })}>
+          <TextInput value={form.plateNumberAr} onChange={setPlateAr} placeholder="ر ه س 6195" dir="rtl" />
+          <Err msg={shown("plateNumberAr")} />
+          {!shown("plateNumberAr") && (
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+              {tx({ en: "Optional. Filled in from the English plate; you can edit either side.", ar: "اختياري. يُعبأ من اللوحة الإنجليزية، ويمكنك تعديل أي من الحقلين." })}
+            </p>
+          )}
         </Field>
         <Field label={tx({ en: "Registration type", ar: "نوع التسجيل" })}>
           <CustomSelect value={form.registrationType} onChange={(v) => set("registrationType", v as RegistrationType)} options={opts(REGISTRATION_TYPES, tx)} />
         </Field>
-        <Field label={tx({ en: "Sequence number", ar: "الرقم التسلسلي" })}>
+        <Field label={tx({ en: "Unique number", ar: "الرقم المميز" })}>
           <TextInput value={form.sequenceNumber} onChange={(v) => set("sequenceNumber", v.replace(/\D/g, ""))} dir="ltr" />
           <Err msg={shown("sequenceNumber")} />
+          {!shown("sequenceNumber") && (
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+              {tx({ en: "The vehicle's number in the accounting program.", ar: "رقم المركبة في برنامج المحاسبة." })}
+            </p>
+          )}
         </Field>
         <Field label={tx({ en: "VIN / chassis number", ar: "رقم الهيكل" })}>
-          <TextInput value={form.vin} onChange={(v) => set("vin", v.toUpperCase())} dir="ltr" />
+          <TextInput value={form.vin} onChange={(v) => set("vin", v.replace(/\s+/g, "").toUpperCase())} dir="ltr" />
           <Err msg={shown("vin")} />
+          {!shown("vin") && (
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+              <span dir="ltr">{form.vin.length} / 17</span>
+              {form.registrationType === "heavyEquipment" ? ` · ${tx({ en: "Heavy equipment: 5 to 17", ar: "المعدات الثقيلة: من 5 إلى 17" })}` : ""}
+            </p>
+          )}
         </Field>
         <Field label={tx({ en: "Registration issue date", ar: "تاريخ إصدار الاستمارة" })}>
           <DatePicker value={form.registrationIssueDate} onChange={(v) => set("registrationIssueDate", v)} />
@@ -591,10 +728,35 @@ export default function VehiclesLive() {
         </Field>
 
         <Section title={tx({ en: "Vehicle", ar: "المركبة" })} />
-        <BiInput label={{ en: "Make", ar: "الشركة المصنعة" }} value={form.make} onChange={(v) => set("make", v)} error={shown("make", serverBi("make"))} />
-        <BiInput label={{ en: "Model", ar: "الطراز" }} value={form.model} onChange={(v) => set("model", v)} error={shown("model", serverBi("model"))} />
+        <Field label={tx({ en: "Make", ar: "الشركة المصنعة" })}>
+          <CustomSelect
+            value={form.make.en}
+            onChange={pickMake}
+            options={makeOptions}
+            placeholder={tx({ en: "Select make", ar: "اختر الشركة المصنعة" })}
+            error={Boolean(shown("make", serverBi("make")))}
+          />
+          <Err msg={shown("make", serverBi("make"))} />
+        </Field>
+        <Field label={tx({ en: "Model", ar: "الطراز" })}>
+          <CustomSelect
+            value={form.model.en}
+            onChange={pickModel}
+            options={modelOptions}
+            disabled={!form.make.en}
+            placeholder={form.make.en ? tx({ en: "Select model", ar: "اختر الطراز" }) : tx({ en: "Choose the make first", ar: "اختر الشركة المصنعة أولًا" })}
+            error={Boolean(shown("model", serverBi("model")))}
+          />
+          <Err msg={shown("model", serverBi("model"))} />
+        </Field>
         <Field label={tx({ en: "Model year", ar: "سنة الصنع" })}>
-          <TextInput value={form.manufactureYear} onChange={(v) => set("manufactureYear", v.replace(/\D/g, "").slice(0, 4))} dir="ltr" />
+          <CustomSelect
+            value={form.manufactureYear}
+            onChange={(v) => set("manufactureYear", v)}
+            options={yearOptions}
+            placeholder={tx({ en: "Select year", ar: "اختر السنة" })}
+            error={Boolean(shown("manufactureYear"))}
+          />
           <Err msg={shown("manufactureYear")} />
         </Field>
         <Field label={tx({ en: "City", ar: "المدينة" })}>
@@ -607,8 +769,20 @@ export default function VehiclesLive() {
           />
           <Err msg={shown("city", serverBi("city"))} />
         </Field>
-        <BiInput label={{ en: "Primary color", ar: "اللون الأساسي" }} value={form.primaryColor} onChange={(v) => set("primaryColor", v)} error={shown("primaryColor", serverBi("primaryColor"))} />
-        <BiInput label={{ en: "Body type (optional)", ar: "نوع الهيكل (اختياري)" }} value={form.bodyType} onChange={(v) => set("bodyType", v)} error={shown("bodyType", serverBi("bodyType"))} />
+        <Field label={tx({ en: "Primary color", ar: "اللون الأساسي" })}>
+          <CustomSelect
+            value={form.primaryColor.en}
+            onChange={pickColor}
+            options={colorOptions}
+            placeholder={tx({ en: "Select color", ar: "اختر اللون" })}
+            error={Boolean(shown("primaryColor", serverBi("primaryColor")))}
+          />
+          <Err msg={shown("primaryColor", serverBi("primaryColor"))} />
+        </Field>
+        <Field label={tx({ en: "Body type (optional)", ar: "نوع الهيكل (اختياري)" })}>
+          <CustomSelect value={form.bodyType.en || NO_BODY} onChange={pickBody} options={bodyOptions} error={Boolean(shown("bodyType", serverBi("bodyType")))} />
+          <Err msg={shown("bodyType", serverBi("bodyType"))} />
+        </Field>
         {editing ? (
           <Field label={tx({ en: "Odometer", ar: "العداد" })} wide>
             <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5 text-sm text-neutral-700 dark:border-neutral-700 dark:bg-neutral-800/60 dark:text-neutral-200">
@@ -634,8 +808,20 @@ export default function VehiclesLive() {
         <Field label={tx({ en: "Inspection status", ar: "حالة الفحص" })}>
           <CustomSelect value={form.inspectionStatus} onChange={(v) => set("inspectionStatus", v as MoiStatus)} options={opts(MOI_STATUSES, tx)} />
         </Field>
-        <Field label={tx({ en: "Inspection expiry (optional)", ar: "انتهاء الفحص (اختياري)" })}>
+        <Field label={tx({ en: "Inspection date", ar: "تاريخ الفحص" })}>
+          <DatePicker value={form.inspectionDate} onChange={(v) => setInspection(v, form.inspectionYears)} />
+        </Field>
+        <Field label={tx({ en: "Inspection validity", ar: "مدة صلاحية الفحص" })}>
+          <CustomSelect value={form.inspectionYears} onChange={(v) => setInspection(form.inspectionDate, v)} options={opts(INSPECTION_YEARS, tx)} />
+        </Field>
+        <Field label={tx({ en: "Inspection (Fahas) expiry", ar: "انتهاء الفحص الدوري" })} wide>
           <DatePicker value={form.inspectionExpiry} onChange={(v) => set("inspectionExpiry", v)} />
+          <Err msg={shown("inspectionExpiry")} />
+          {!shown("inspectionExpiry") && (
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+              {tx({ en: "Required. Worked out from the inspection date and validity, or pick it directly.", ar: "مطلوب. يُحسب من تاريخ الفحص ومدة الصلاحية، أو اختره مباشرة." })}
+            </p>
+          )}
         </Field>
 
         <Section title={tx({ en: "Assignment & status", ar: "الإسناد والحالة" })} />

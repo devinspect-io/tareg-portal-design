@@ -1,32 +1,63 @@
 "use client";
 
-// Kilometer Tracking: office review of odometer readings drivers submit from
-// the mobile app. Live data from GET /mileage; approve / reject need the
-// "mileage:review" permission.
+// Kilometer Tracking: odometer readings drivers submit from the mobile app.
+// Since 2026-12-15 every new reading is approved on submit and moves the
+// vehicle odometer straight away (one below the odometer is refused with
+// READING_BELOW_ODOMETER), so normal readings carry no review tag or action.
+// Only older readings still `inReview` can be approved or rejected
+// (POST /mileage/:id/approve | /reject, "mileage:review"). A big jump stays as
+// an informational badge.
 
 import { useCallback, useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import { Badge } from "@/components/dashboard/DataTable";
 import DataTable from "@/components/dashboard/DataTable";
-import { Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
-import { FilterBar, Field, TextArea, Toast } from "@/components/dashboard/RecordTools";
-import { Dialog, Fact, FormError, Lightbox, LiveState, Pager, Refreshing, ghostBtn, useDebounced } from "@/components/dashboard/live/LiveKit";
+import { Block, Page, toggleCard } from "@/components/dashboard/ModulePage";
+import { FilterBar, Toast } from "@/components/dashboard/RecordTools";
+import { ActionButton, ActionDialog, Dialog, Fact, Lightbox, LiveState, Pager, Refreshing, useDebounced } from "@/components/dashboard/live/LiveKit";
 import { FileView } from "@/components/dashboard/live/Evidence";
 import { api } from "@/lib/api/client";
 import { isDirectSrc } from "@/lib/api/files";
 import { useApi, useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
-import type { ApiDriver, ApiMileage, ApiVehicle } from "@/lib/api/types";
+import type { ApiDriver, ApiMileage, ApiVehicle, MileageStatus } from "@/lib/api/types";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
-import { STATUS, fmtDate, fmtKm } from "@/lib/fleet-data";
-import { useT } from "@/lib/translations";
+import { fmtDate, fmtKm } from "@/lib/fleet-data";
+import { useT, type Bi } from "@/lib/translations";
 
 const PAGE_SIZE = 20;
 /** A jump bigger than this between two readings deserves a second look. */
 const BIG_JUMP = 2000;
-const REJECT_MAX = 500;
 
-type Action = { m: ApiMileage; kind: "approve" | "reject" };
+/** Tags only for older readings; an approved reading (every new one) shows none. */
+const LEGACY_LABEL: Partial<Record<MileageStatus, { label: Bi; tone: "warn" | "neutral" }>> = {
+  inReview: { label: { en: "Awaiting review (older)", ar: "بانتظار المراجعة (قديمة)" }, tone: "warn" },
+  rejected: { label: { en: "Rejected (earlier)", ar: "مرفوضة (سابقًا)" }, tone: "neutral" },
+};
+
+const REASON_MAX = 500;
+const isFlagged = (m: ApiMileage) => m.distance < 0 || m.distance > BIG_JUMP;
+/** Only older readings still waiting can be decided. One below the odometer can only be rejected. */
+const isPending = (m: ApiMileage) => m.status === "inReview";
+const canApprove = (m: ApiMileage) => isPending(m) && m.distance >= 0;
+
+function LegacyStatus({ status }: { status: MileageStatus }) {
+  const { tx } = useT();
+  const s = LEGACY_LABEL[status];
+  return s ? <Badge label={tx(s.label)} tone={s.tone} /> : null;
+}
+
+type Decision = { m: ApiMileage; kind: "approve" | "reject" };
+
+function DecisionButtons({ m, onDecide, size = "sm" }: { m: ApiMileage; onDecide: (d: Decision) => void; size?: "sm" | "md" }) {
+  const { tx } = useT();
+  return (
+    <span className="flex gap-1.5">
+      {canApprove(m) && <ActionButton size={size} tone="good" label={tx({ en: "Approve", ar: "اعتماد" })} onClick={() => onDecide({ m, kind: "approve" })} />}
+      <ActionButton size={size} tone="bad" outline label={tx({ en: "Reject", ar: "رفض" })} onClick={() => onDecide({ m, kind: "reject" })} />
+    </span>
+  );
+}
 
 // ---------- Small pieces ----------
 
@@ -57,12 +88,29 @@ function Photo({ src, className = "", contain = false, lightbox = false }: { src
   return <img src={src} alt="" onError={() => setFailed(true)} className={`${contain ? "object-contain" : "object-cover"} ${className}`} />;
 }
 
-/** Flags for a reading: lower than before, or an unusually large jump. */
+function FlagIcon() {
+  return (
+    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 21V4M5 4h11l-2 4 2 4H5" />
+    </svg>
+  );
+}
+
+/** Information only: lower than before (older readings), or an unusually large jump. */
 function Flags({ distance }: { distance: number }) {
   const { tx } = useT();
-  if (distance < 0) return <Badge label={tx({ en: "Lower than before", ar: "أقل من السابق" })} tone="bad" />;
-  if (distance > BIG_JUMP) return <Badge label={tx({ en: "Big jump", ar: "قفزة كبيرة" })} tone="warn" />;
-  return null;
+  if (distance >= 0 && distance <= BIG_JUMP) return null;
+  const lower = distance < 0;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+        lower ? "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300" : "bg-accent-50 text-accent-800 dark:bg-accent-950/50 dark:text-accent-200"
+      }`}
+    >
+      <FlagIcon />
+      {lower ? tx({ en: "Lower than before", ar: "أقل من السابق" }) : tx({ en: "Big jump", ar: "قفزة كبيرة" })}
+    </span>
+  );
 }
 
 function Distance({ km }: { km: number }) {
@@ -97,118 +145,8 @@ function PhotoThumbs({ photos, onOpen }: { photos: string[]; onOpen: () => void 
   );
 }
 
-/** Approve confirmation / reject reason form. */
-function ReviewDialog({ action, onClose, onDone }: { action: Action; onClose: () => void; onDone: (kind: Action["kind"], stale: boolean) => void }) {
-  const { tx, language } = useT();
-  const { m, kind } = action;
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const approve = kind === "approve";
-  const trimmed = reason.trim();
-  const canSend = !busy && (approve || (trimmed.length > 0 && trimmed.length <= REJECT_MAX));
-
-  async function submit() {
-    if (!canSend) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (approve) await api.post(`/mileage/${m.id}/approve`);
-      else await api.post(`/mileage/${m.id}/reject`, { reason: trimmed });
-      onDone(kind, false);
-    } catch (e) {
-      setError(e);
-      setBusy(false);
-      // Someone else got there first: the list is stale, refresh it behind the dialog.
-      if (typeof e === "object" && e !== null && (e as { status?: number }).status === 409) onDone(kind, true);
-    }
-  }
-
-  return (
-    <Dialog
-      z="z-[55]"
-      onClose={busy ? () => {} : onClose}
-      title={approve ? tx({ en: "Approve reading", ar: "اعتماد القراءة" }) : tx({ en: "Reject reading", ar: "رفض القراءة" })}
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-        className="space-y-4 overflow-y-auto px-5 py-5"
-      >
-        <p className="text-sm text-neutral-600 dark:text-neutral-300">
-          <span dir="ltr" className="font-semibold text-foreground">{m.ref}</span>
-          {" - "}
-          {m.vehicle ? <span dir="ltr">{m.vehicle.plateNumber}</span> : null}
-          {" : "}
-          <span className="font-semibold text-foreground">{fmtKm(m.reading, language)}</span>
-        </p>
-        {approve ? (
-          <p className="rounded-lg bg-prime-50 px-3 py-2.5 text-sm text-prime-800 dark:bg-prime-950/50 dark:text-prime-200">
-            {tx({
-              en: `Approving updates the vehicle odometer to ${fmtKm(m.reading, language)}. This cannot be undone.`,
-              ar: `سيتم تحديث عداد المركبة إلى ${fmtKm(m.reading, language)} عند الاعتماد. لا يمكن التراجع عن ذلك.`,
-            })}
-          </p>
-        ) : (
-          <Field label={tx({ en: "Reason for rejection", ar: "سبب الرفض" })} wide>
-            <TextArea value={reason} onChange={setReason} />
-            <p className="mt-1.5 flex justify-between gap-3 text-xs text-neutral-500 dark:text-neutral-400">
-              <span>{tx({ en: "The driver will see this reason in their app.", ar: "سيظهر هذا السبب للسائق في تطبيقه." })}</span>
-              <span dir="ltr" className={trimmed.length > REJECT_MAX ? "text-red-600" : ""}>
-                {trimmed.length}/{REJECT_MAX}
-              </span>
-            </p>
-          </Field>
-        )}
-        <FormError error={error} />
-        <div className="flex justify-end gap-2 pt-1">
-          <button type="button" onClick={onClose} disabled={busy} className={ghostBtn}>
-            {tx({ en: "Cancel", ar: "إلغاء" })}
-          </button>
-          <button
-            type="submit"
-            disabled={!canSend}
-            className={`rounded-lg px-5 py-2 text-sm font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${approve ? "bg-green-600 hover:bg-green-500" : "bg-red-600 hover:bg-red-500"}`}
-          >
-            {busy ? tx({ en: "Saving…", ar: "جارٍ الحفظ…" }) : approve ? tx({ en: "Approve", ar: "اعتماد" }) : tx({ en: "Reject", ar: "رفض" })}
-          </button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-function ReviewButtons({ m, onAct, size = "sm" }: { m: ApiMileage; onAct: (a: Action) => void; size?: "sm" | "md" }) {
-  const { tx } = useT();
-  const pad = size === "md" ? "px-4 py-2 text-sm" : "px-2.5 py-1 text-xs";
-  return (
-    <span className="flex gap-1.5">
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          onAct({ m, kind: "approve" });
-        }}
-        className={`rounded-lg bg-green-600 font-semibold text-white transition-colors hover:bg-green-500 ${pad}`}
-      >
-        {tx({ en: "Approve", ar: "اعتماد" })}
-      </button>
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          onAct({ m, kind: "reject" });
-        }}
-        className={`rounded-lg border border-red-200 bg-white font-semibold text-red-600 transition-colors hover:bg-red-50 dark:border-red-900 dark:bg-transparent dark:hover:bg-red-950/40 ${pad}`}
-      >
-        {tx({ en: "Reject", ar: "رفض" })}
-      </button>
-    </span>
-  );
-}
-
 /** Detail: big evidence photo with thumbnails, the numbers and the decision. */
-function Detail({ m, canReview, onClose, onAct, onZoom }: { m: ApiMileage; canReview: boolean; onClose: () => void; onAct: (a: Action) => void; onZoom: (i: number) => void }) {
+function Detail({ m, canReview, onClose, onDecide, onZoom }: { m: ApiMileage; canReview: boolean; onClose: () => void; onDecide: (d: Decision) => void; onZoom: (i: number) => void }) {
   const { tx, language } = useT();
   const [i, setI] = useState(0);
   const photos = m.photos;
@@ -250,9 +188,11 @@ function Detail({ m, canReview, onClose, onAct, onZoom }: { m: ApiMileage; canRe
           <Fact label={tx({ en: "Distance", ar: "المسافة" })}>
             <Distance km={m.distance} />
           </Fact>
-          <Fact label={tx({ en: "Status", ar: "الحالة" })}>
-            <Status code={m.status} />
-          </Fact>
+          {LEGACY_LABEL[m.status] && (
+            <Fact label={tx({ en: "Status", ar: "الحالة" })}>
+              <LegacyStatus status={m.status} />
+            </Fact>
+          )}
           <Fact label={tx({ en: "Driver", ar: "السائق" })}>
             {m.driver ? (
               <>
@@ -274,29 +214,35 @@ function Detail({ m, canReview, onClose, onAct, onZoom }: { m: ApiMileage; canRe
             )}
           </Fact>
           <Fact label={tx({ en: "Submitted on", ar: "تاريخ الإرسال" })}>{fmtDate(m.date, language)}</Fact>
-          {m.reviewedAt && <Fact label={tx({ en: "Reviewed on", ar: "تاريخ المراجعة" })}>{fmtDate(m.reviewedAt, language)}</Fact>}
+          {m.status === "rejected" && m.reviewedAt && <Fact label={tx({ en: "Rejected on", ar: "تاريخ الرفض" })}>{fmtDate(m.reviewedAt, language)}</Fact>}
         </div>
 
-        {(m.distance < 0 || m.distance > BIG_JUMP) && (
+        {isFlagged(m) && (
           <p
             className={`rounded-lg px-3 py-2.5 text-sm ${m.distance < 0 ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300" : "bg-accent-50 text-accent-800 dark:bg-accent-950/40 dark:text-accent-200"}`}
           >
             {m.distance < 0
-              ? tx({ en: "This reading is lower than the previous one. Check the photo carefully before deciding.", ar: "هذه القراءة أقل من القراءة السابقة. تحقق من الصورة جيدًا قبل القرار." })
-              : tx({ en: `This reading is more than ${BIG_JUMP.toLocaleString("en-US")} km above the previous one. Make sure it matches the photo.`, ar: `هذه القراءة أعلى من السابقة بأكثر من ${BIG_JUMP.toLocaleString("en-US")} كم. تأكد من مطابقتها للصورة.` })}
+              ? tx({
+                  en: "This older reading is lower than the previous one, so the odometer cannot move to it. It can only be rejected.",
+                  ar: "هذه القراءة القديمة أقل من السابقة، لذا لا يمكن نقل العداد إليها. يمكن رفضها فقط.",
+                })
+              : tx({
+                  en: `For information: this reading is more than ${BIG_JUMP.toLocaleString("en-US")} km above the previous one. You can check it against the photo.`,
+                  ar: `للعلم: هذه القراءة أعلى من السابقة بأكثر من ${BIG_JUMP.toLocaleString("en-US")} كم. يمكنك مطابقتها مع الصورة.`,
+                })}
           </p>
         )}
 
         {m.status === "rejected" && m.rejectionReason && (
           <div className="rounded-lg bg-red-50 px-3 py-2.5 text-sm dark:bg-red-950/40">
-            <p className="text-xs font-semibold text-red-700 dark:text-red-300">{tx({ en: "Rejection reason", ar: "سبب الرفض" })}</p>
+            <p className="text-xs font-semibold text-red-700 dark:text-red-300">{tx({ en: "Rejected earlier, reason", ar: "رُفضت سابقًا، والسبب" })}</p>
             <p className="mt-0.5 text-red-800 dark:text-red-200">{m.rejectionReason}</p>
           </div>
         )}
       </div>
-      {canReview && m.status === "inReview" && (
+      {canReview && isPending(m) && (
         <div className="flex justify-end border-t border-neutral-100 px-5 py-4 dark:border-neutral-800">
-          <ReviewButtons m={m} onAct={onAct} size="md" />
+          <DecisionButtons m={m} onDecide={onDecide} size="md" />
         </div>
       )}
     </Dialog>
@@ -310,7 +256,7 @@ export default function MileageLive() {
   const can = useCan();
   const canReview = can("mileage:review");
 
-  const [status, setStatus] = useState("inReview");
+  const [status, setStatus] = useState("");
   const [vehicleId, setVehicleId] = useState("");
   const [driverId, setDriverId] = useState("");
   const [from, setFrom] = useState("");
@@ -321,7 +267,7 @@ export default function MileageLive() {
 
   const [detailId, setDetailId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ photos: string[]; start: number } | null>(null);
-  const [action, setAction] = useState<Action | null>(null);
+  const [deciding, setDeciding] = useState<Decision | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const query = { status, vehicleId, driverId, from, to, search: q };
@@ -334,8 +280,8 @@ export default function MileageLive() {
   const drivers = useApi(() => api.page<ApiDriver>("/drivers", { pageSize: 100 }), "drivers");
   const counts = useApi(
     async () => {
-      const [a, b, c] = await Promise.all((["inReview", "approved", "rejected"] as const).map((s) => api.page<ApiMileage>("/mileage", { status: s, pageSize: 1 })));
-      return { inReview: a.total, approved: b.total, rejected: c.total };
+      const [all, a, c] = await Promise.all(([undefined, "inReview", "rejected"] as const).map((s) => api.page<ApiMileage>("/mileage", { ...(s ? { status: s } : {}), pageSize: 1 })));
+      return { all: all.total, inReview: a.total, rejected: c.total };
     },
     "counts",
   );
@@ -352,20 +298,14 @@ export default function MileageLive() {
     setPage(1);
   };
 
-  function done(kind: Action["kind"], stale: boolean) {
+  function done(kind: Decision["kind"], stale: boolean) {
     reload();
     reloadCounts();
     if (stale) return; // keep the dialog open to show the friendly 409 text
-    setAction(null);
+    setDeciding(null);
     setDetailId(null);
     setToast(kind === "approve" ? tx({ en: "Reading approved", ar: "تم اعتماد القراءة" }) : tx({ en: "Reading rejected", ar: "تم رفض القراءة" }));
   }
-
-  const statusOptions = [
-    { value: "inReview", label: tx({ en: "In review", ar: "قيد المراجعة" }) },
-    { value: "approved", label: tx({ en: "Approved", ar: "معتمد" }) },
-    { value: "rejected", label: tx({ en: "Rejected", ar: "مرفوض" }) },
-  ];
   const vehicleOptions = (vehicles.data?.items ?? []).map((v) => ({ value: v.id, label: `${v.plateNumber} - ${tx(v.make)} ${tx(v.model)}` }));
   const driverOptions = (drivers.data?.items ?? []).map((d) => ({ value: d.id, label: `${tx(d.name)} (${d.employeeNo})` }));
 
@@ -380,8 +320,9 @@ export default function MileageLive() {
     { header: { en: "New reading (km)", ar: "الجديدة (كم)" }, value: (m) => m.reading },
     { header: { en: "Distance (km)", ar: "المسافة (كم)" }, value: (m) => m.distance },
     { header: { en: "Photos", ar: "الصور" }, value: (m) => m.photos.length },
-    { header: { en: "Status", ar: "الحالة" }, value: (m) => tx(STATUS[m.status].label) },
-    { header: { en: "Rejection reason", ar: "سبب الرفض" }, value: (m) => m.rejectionReason },
+    { header: { en: "Flag", ar: "التنبيه" }, value: (m) => (m.distance < 0 ? tx({ en: "Lower than before", ar: "أقل من السابق" }) : m.distance > BIG_JUMP ? tx({ en: "Big jump", ar: "قفزة كبيرة" }) : "") },
+    { header: { en: "Status (older readings)", ar: "الحالة (القراءات القديمة)" }, value: (m) => (LEGACY_LABEL[m.status] ? tx(LEGACY_LABEL[m.status]!.label) : "") },
+    { header: { en: "Rejection reason (earlier)", ar: "سبب الرفض (سابقًا)" }, value: (m) => m.rejectionReason },
   ];
   const onExport = async () => downloadCsv("kilometer-readings", tx, await fetchAllPages<ApiMileage>("/mileage", query), exportColumns);
 
@@ -392,11 +333,25 @@ export default function MileageLive() {
     <Page
       moduleKey="mileage"
       onExport={onExport}
-      subtitle={{ en: "Kilometer readings submitted by drivers from the mobile app, with photo evidence.", ar: "قراءات العداد المرسلة من السائقين عبر تطبيق الجوال مع صور الإثبات." }}
+      subtitle={{
+        en: "Kilometer readings drivers send from the mobile app, with photo evidence. Each reading is recorded on submit and moves the vehicle odometer. Big jumps are marked for information.",
+        ar: "قراءات العداد التي يرسلها السائقون من تطبيق الجوال مع صور الإثبات. تُسجل كل قراءة عند إرسالها وتُحدّث عداد المركبة. تُعلَّم القفزات الكبيرة للعلم.",
+      }}
       stats={[
-        { label: { en: "In review", ar: "قيد المراجعة" }, value: num(c?.inReview), tone: "warn", ...toggleCard(status, "inReview", filter(setStatus)) },
-        { label: { en: "Approved", ar: "معتمدة" }, value: num(c?.approved), tone: "good", ...toggleCard(status, "approved", filter(setStatus)) },
-        { label: { en: "Rejected", ar: "مرفوضة" }, value: num(c?.rejected), tone: "bad", ...toggleCard(status, "rejected", filter(setStatus)) },
+        {
+          label: { en: "All readings", ar: "كل القراءات" },
+          value: num(c?.all),
+          onClick: () => {
+            setStatus("");
+            setPage(1);
+          },
+        },
+        ...(c && c.inReview > 0
+          ? [{ label: { en: "Older, awaiting review", ar: "قديمة بانتظار المراجعة" }, value: num(c.inReview), tone: "warn" as const, ...toggleCard(status, "inReview", filter(setStatus)) }]
+          : []),
+        ...(c && c.rejected > 0
+          ? [{ label: { en: "Rejected earlier", ar: "مرفوضة سابقًا" }, value: num(c.rejected), ...toggleCard(status, "rejected", filter(setStatus)) }]
+          : []),
       ]}
     >
       <Block>
@@ -405,7 +360,6 @@ export default function MileageLive() {
           onSearch={filter(setSearch)}
           searchPlaceholder={tx({ en: "Search by reference…", ar: "ابحث بالمرجع…" })}
           filters={[
-            { label: tx({ en: "All statuses", ar: "كل الحالات" }), value: status, onChange: filter(setStatus), options: statusOptions },
             { label: tx({ en: "All vehicles", ar: "كل المركبات" }), value: vehicleId, onChange: filter(setVehicleId), options: vehicleOptions },
             { label: tx({ en: "All drivers", ar: "كل السائقين" }), value: driverId, onChange: filter(setDriverId), options: driverOptions },
           ]}
@@ -433,7 +387,13 @@ export default function MileageLive() {
           <DataTable
             title={tx({ en: "Driver submissions", ar: "قراءات السائقين" })}
             searchable={false}
-            empty={status === "inReview" && !vehicleId && !driverId && !from && !to && !q ? tx({ en: "Nothing waiting for review. All caught up.", ar: "لا توجد قراءات بانتظار المراجعة." }) : tx({ en: "No readings match these filters.", ar: "لا توجد قراءات مطابقة." })}
+            empty={
+              status === "inReview"
+                ? tx({ en: "No older readings waiting for review.", ar: "لا توجد قراءات قديمة بانتظار المراجعة." })
+                : status || vehicleId || driverId || from || to || q
+                  ? tx({ en: "No readings match these filters.", ar: "لا توجد قراءات مطابقة." })
+                  : tx({ en: "No readings yet. Drivers send them from the mobile app.", ar: "لا توجد قراءات بعد. يرسلها السائقون من تطبيق الجوال." })
+            }
             headers={[
               tx({ en: "Ref.", ar: "المرجع" }),
               tx({ en: "Date", ar: "التاريخ" }),
@@ -443,11 +403,12 @@ export default function MileageLive() {
               tx({ en: "New reading", ar: "الجديدة" }),
               tx({ en: "Distance", ar: "المسافة" }),
               tx({ en: "Photos", ar: "الصور" }),
-              tx({ en: "Status", ar: "الحالة" }),
               "",
             ]}
             rows={items.map((m) => ({
               key: m.id,
+              // An older reading still waiting stands out.
+              tint: isPending(m) ? "blue" : undefined,
               cells: [
                 <button key="ref" dir="ltr" onClick={() => setDetailId(m.id)} className="font-semibold text-prime-600 hover:underline dark:text-prime-400">
                   {m.ref}
@@ -476,8 +437,16 @@ export default function MileageLive() {
                   <Flags distance={m.distance} />
                 </span>,
                 <PhotoThumbs key="ph" photos={m.photos} onOpen={() => setLightbox({ photos: m.photos, start: 0 })} />,
-                <Status key="s" code={m.status} />,
-                canReview && m.status === "inReview" ? <ReviewButtons key="a" m={m} onAct={setAction} /> : <button key="o" onClick={() => setDetailId(m.id)} className="text-xs font-semibold text-prime-600 hover:underline dark:text-prime-400">{tx({ en: "View", ar: "عرض" })}</button>,
+                <span key="a" className="flex flex-col items-start gap-1.5">
+                  <LegacyStatus status={m.status} />
+                  {canReview && isPending(m) ? (
+                    <DecisionButtons m={m} onDecide={setDeciding} />
+                  ) : (
+                    <button onClick={() => setDetailId(m.id)} className="text-xs font-semibold text-prime-600 hover:underline dark:text-prime-400">
+                      {tx({ en: "View", ar: "عرض" })}
+                    </button>
+                  )}
+                </span>,
               ],
             }))}
           />
@@ -486,8 +455,49 @@ export default function MileageLive() {
       </Block>
 
       <AnimatePresence>
-        {detail && <Detail key="detail" m={detail} canReview={canReview} onClose={closeDetail} onAct={setAction} onZoom={(i) => setLightbox({ photos: detail.photos, start: i })} />}
-        {action && <ReviewDialog key={`${action.kind}-${action.m.id}`} action={action} onClose={() => setAction(null)} onDone={done} />}
+        {detail && <Detail key="detail" m={detail} canReview={canReview} onClose={closeDetail} onDecide={setDeciding} onZoom={(i) => setLightbox({ photos: detail.photos, start: i })} />}
+        {deciding && (
+          <ActionDialog
+            key={`${deciding.kind}-${deciding.m.id}`}
+            title={deciding.kind === "approve" ? tx({ en: "Approve older reading", ar: "اعتماد قراءة قديمة" }) : tx({ en: "Reject older reading", ar: "رفض قراءة قديمة" })}
+            summary={
+              <>
+                <span dir="ltr" className="font-semibold text-foreground">{deciding.m.ref}</span>
+                {deciding.m.vehicle && (
+                  <>
+                    {" - "}
+                    <span dir="ltr">{deciding.m.vehicle.plateNumber}</span>
+                  </>
+                )}
+                {" : "}
+                <span className="font-semibold text-foreground">{fmtKm(deciding.m.reading, language)}</span>
+                {isFlagged(deciding.m) && (
+                  <span className="ms-2 align-middle">
+                    <Flags distance={deciding.m.distance} />
+                  </span>
+                )}
+              </>
+            }
+            note={
+              deciding.kind === "approve"
+                ? tx({
+                    en: `This reading was sent before readings were approved on submit. Approving moves the vehicle odometer to ${fmtKm(deciding.m.reading, language)}.`,
+                    ar: `أُرسلت هذه القراءة قبل اعتماد القراءات عند الإرسال. ينقل الاعتماد عداد المركبة إلى ${fmtKm(deciding.m.reading, language)}.`,
+                  })
+                : tx({ en: "A rejection is final. The odometer does not change; the driver can send a new reading.", ar: "الرفض نهائي. لا يتغير العداد، ويمكن للسائق إرسال قراءة جديدة." })
+            }
+            confirm={deciding.kind === "approve" ? tx({ en: "Approve", ar: "اعتماد" }) : tx({ en: "Reject", ar: "رفض" })}
+            tone={deciding.kind === "approve" ? "good" : "bad"}
+            text={
+              deciding.kind === "reject"
+                ? { label: tx({ en: "Reason for rejection", ar: "سبب الرفض" }), hint: tx({ en: "The driver will see this reason in their app.", ar: "سيظهر هذا السبب للسائق في تطبيقه." }), required: true, max: REASON_MAX }
+                : undefined
+            }
+            run={(reason) => (deciding.kind === "approve" ? api.post(`/mileage/${deciding.m.id}/approve`) : api.post(`/mileage/${deciding.m.id}/reject`, { reason }))}
+            onClose={() => setDeciding(null)}
+            onDone={(_r, stale) => done(deciding.kind, stale)}
+          />
+        )}
         {lightbox && (
           <Lightbox
             key="lb"

@@ -7,8 +7,9 @@ import type { Bi } from "@/lib/translations";
 const MESSAGES: Record<string, Bi> = {
   NETWORK: { en: "Could not reach the server. Check your connection and try again.", ar: "تعذر الوصول إلى الخادم. تحقق من الاتصال وحاول مرة أخرى." },
   NOT_CONFIGURED: { en: "The portal has no server address configured.", ar: "لم يتم ضبط عنوان الخادم للبوابة." },
+  PLATE_AR_TAKEN: { en: "Another vehicle already has this Arabic plate number.", ar: "توجد مركبة أخرى بنفس رقم اللوحة العربي." },
   PLATE_TAKEN: { en: "Another vehicle already has this plate number.", ar: "توجد مركبة أخرى بنفس رقم اللوحة." },
-  SEQUENCE_NUMBER_TAKEN: { en: "Another vehicle already has this sequence number.", ar: "توجد مركبة أخرى بنفس الرقم التسلسلي." },
+  SEQUENCE_NUMBER_TAKEN: { en: "Another vehicle already has this unique number.", ar: "توجد مركبة أخرى بنفس الرقم المميز." },
   VIN_TAKEN: { en: "Another vehicle already has this VIN.", ar: "توجد مركبة أخرى بنفس رقم الهيكل." },
   INVALID_VIN: { en: "The VIN must be 17 characters (heavy equipment can be shorter).", ar: "يجب أن يكون رقم الهيكل 17 خانة (المعدات الثقيلة قد تكون أقصر)." },
   VEHICLE_ASSIGNED: { en: "End this vehicle's current assignment first.", ar: "أنهِ إسناد المركبة الحالي أولًا." },
@@ -36,13 +37,13 @@ const MESSAGES: Record<string, Bi> = {
   DRIVER_LINK_NOT_ALLOWED: { en: "Only driver app accounts can be linked to a driver.", ar: "يمكن ربط حسابات تطبيق السائق فقط بسائق." },
   ROLE_LOCKED: { en: "This role is locked and cannot be changed.", ar: "هذا الدور مقفل ولا يمكن تعديله." },
   ROLE_IN_USE: { en: "Users still have this role. Move them to another role first.", ar: "ما زال مستخدمون يحملون هذا الدور. انقلهم إلى دور آخر أولًا." },
-  READING_BELOW_ODOMETER: { en: "This reading is below the vehicle's current odometer. Reject it instead.", ar: "هذه القراءة أقل من عداد المركبة الحالي. ارفضها بدلًا من ذلك." },
+  READING_BELOW_ODOMETER: { en: "This reading is below the vehicle's current odometer, so it cannot be recorded. Ask the driver to send a new reading.", ar: "هذه القراءة أقل من عداد المركبة الحالي، لذا لا يمكن تسجيلها. اطلب من السائق إرسال قراءة جديدة." },
   NOT_APPROVED: { en: "Only an approved request can be closed. Refresh to see its current status.", ar: "يمكن إغلاق الطلب المعتمد فقط. حدّث الصفحة لرؤية حالته الحالية." },
   INVALID_STATUS: { en: "This record has already moved on. Refresh to see its current status.", ar: "تغيرت حالة هذا السجل بالفعل. حدّث الصفحة لرؤية حالته الحالية." },
   ALREADY_CLOSED: { en: "This record is already closed and can no longer change.", ar: "هذا السجل مغلق بالفعل ولا يمكن تعديله." },
   ALREADY_COMPLETED: { en: "This maintenance record is already completed and locked.", ar: "سجل الصيانة هذا مكتمل ومقفل بالفعل." },
   ALREADY_PAID: { en: "This violation is already marked as paid.", ar: "تم تسجيل هذه المخالفة كمدفوعة بالفعل." },
-  FILE_NOT_FOUND: { en: "Some attached files are missing or were uploaded by someone else.", ar: "بعض الملفات المرفقة غير موجودة أو رفعها شخص آخر." },
+  FILE_NOT_FOUND: { en: "The photo or file was not found, or was uploaded by someone else. Upload it again.", ar: "لم يتم العثور على الصورة أو الملف، أو رفعه شخص آخر. ارفعه مرة أخرى." },
   FILES_SERVICE_UNAVAILABLE: { en: "The file service is not reachable right now. Try again in a moment.", ar: "خدمة الملفات غير متاحة حاليًا. حاول مرة أخرى بعد قليل." },
   FILES_SERVICE_ERROR: { en: "The file service returned an unexpected response. Try again.", ar: "أرجعت خدمة الملفات استجابة غير متوقعة. حاول مرة أخرى." },
   NOT_ENOUGH_PHOTOS: { en: "Not enough odometer photos. Add the minimum number set in Settings.", ar: "عدد صور العداد غير كافٍ. أضف الحد الأدنى المحدد في الإعدادات." },
@@ -50,13 +51,33 @@ const MESSAGES: Record<string, Bi> = {
   MAINTENANCE_REQUESTS_DISABLED: { en: "Maintenance requests from drivers are turned off in Settings.", ar: "طلبات الصيانة من السائقين متوقفة في الإعدادات." },
   ALREADY_RECORDED: { en: "This request already has a maintenance record.", ar: "لهذا الطلب سجل صيانة بالفعل." },
   NOT_A_DRIVER: { en: "Only driver accounts can do this.", ar: "حسابات السائقين فقط يمكنها تنفيذ هذا الإجراء." },
-  NO_ASSIGNED_VEHICLE: { en: "This driver has no vehicle assigned.", ar: "لا توجد مركبة مسندة لهذا السائق." },
+  NO_ASSIGNED_VEHICLE: { en: "This driver has no vehicle assigned. Choose the vehicle.", ar: "لا توجد مركبة مسندة لهذا السائق. اختر المركبة." },
+  VEHICLE_NOT_FOUND: { en: "That vehicle no longer exists.", ar: "هذه المركبة لم تعد موجودة." },
+  NEXT_SERVICE_REQUIRED: { en: "Enter the next service km or date (at least one).", ar: "أدخل عداد أو تاريخ الصيانة القادمة (واحد على الأقل)." },
   NOT_A_MAINTENANCE_REQUEST: { en: "An expense claim cannot have a maintenance record.", ar: "لا يمكن أن يكون لمطالبة المصروفات سجل صيانة." },
   REQUEST_NOT_FOUND: { en: "That request was not found for this driver.", ar: "لم يتم العثور على هذا الطلب لهذا السائق." },
   REQUEST_NOT_APPROVED: { en: "Maintenance needs an approved request first.", ar: "تحتاج الصيانة إلى طلب معتمد أولًا." },
 };
 
 /** NOT_YOUR_TURN carries the request's status: say who it waits on now. */
+/**
+ * Thrown by forms whose endpoint the backend has not shipped yet (the call
+ * came back 404, or the server refused an office user on a driver-only
+ * route). The form stays filled so nothing typed is lost.
+ */
+const SERVER_PENDING: Bi = {
+  en: "The server does not accept this yet. Your entry is kept; it can be saved once the backend update is live.",
+  ar: "الخادم لا يستقبل هذا بعد. تم الاحتفاظ بما أدخلته، ويمكن حفظه عند تفعيل تحديث الخادم.",
+};
+
+/** Turns "endpoint missing" failures into the SERVER_PENDING error; anything else passes through. */
+export function pendingServer(e: unknown, opts: { forbidden?: boolean } = {}): unknown {
+  if (e instanceof ApiError && (e.status === 404 || e.status === 405 || e.code === "NOT_A_DRIVER" || (opts.forbidden && e.status === 403))) {
+    return new ApiError(e.status, "SERVER_PENDING", e.message);
+  }
+  return e;
+}
+
 const NOT_YOUR_TURN: Record<string, Bi> = {
   pendingAssistant: { en: "This request is waiting for the Assistant, not for your role.", ar: "هذا الطلب بانتظار المساعد وليس دورك." },
   pendingFleetManager: { en: "This request has moved on and is now waiting for the Fleet Manager.", ar: "انتقل هذا الطلب وهو الآن بانتظار مدير الأسطول." },
@@ -71,6 +92,18 @@ export function errorText(e: unknown, tx: (b: Bi) => string): string {
     if (e.code === "NOT_YOUR_TURN") {
       const status = (e.details as { status?: string } | undefined)?.status ?? "";
       return tx(NOT_YOUR_TURN[status] ?? NOT_YOUR_TURN.other);
+    }
+    if (e.code === "SERVER_PENDING") return tx(SERVER_PENDING);
+    if (e.code === "READING_BELOW_ODOMETER") {
+      const d = e.details as { reading?: number; odometer?: number } | undefined;
+      if (typeof d?.reading === "number" && typeof d?.odometer === "number") {
+        const km = (n: number) => `${n.toLocaleString("en-US")} km`;
+        const kmAr = (n: number) => `${n.toLocaleString("en-US")} كم`;
+        return tx({
+          en: `This reading (${km(d.reading)}) is below the vehicle's odometer (${km(d.odometer)}), so it cannot be recorded.`,
+          ar: `هذه القراءة (${kmAr(d.reading)}) أقل من عداد المركبة (${kmAr(d.odometer)})، لذا لا يمكن تسجيلها.`,
+        });
+      }
     }
     const known = MESSAGES[e.code];
     if (known) return tx(known);

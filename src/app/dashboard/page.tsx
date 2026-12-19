@@ -505,7 +505,7 @@ export default function DashboardPage() {
                       cells: [
                         tx(APPROVAL_TYPE_LABEL[a.type]),
                         a.driver ? tx(a.driver.name) : "-",
-                        fmtSAR(a.amount, language),
+                        a.amount === null ? "-" : fmtSAR(a.amount, language),
                         a.waitingOn ? (
                           <Badge
                             key="w"
@@ -561,11 +561,11 @@ export default function DashboardPage() {
                     searchable={false}
                     title={tx({ en: "Recent driver submissions", ar: "أحدث قراءات السائقين" })}
                     action={<ViewAll onClick={() => openModule("mileage")} />}
-                    headers={[tx({ en: "Driver", ar: "السائق" }), tx({ en: "Vehicle", ar: "المركبة" }), tx({ en: "Reading", ar: "القراءة" }), tx({ en: "Status", ar: "الحالة" })]}
+                    headers={[tx({ en: "Driver", ar: "السائق" }), tx({ en: "Vehicle", ar: "المركبة" }), tx({ en: "Reading", ar: "القراءة" }), tx({ en: "Date", ar: "التاريخ" })]}
                     empty={tx({ en: "No readings yet.", ar: "لا توجد قراءات بعد." })}
                     rows={(live?.recent ?? []).map((m) => ({
                       key: m.id,
-                      cells: [m.driver ? tx(m.driver.name) : "-", plate(m.vehicle?.plateNumber), fmtKm(m.reading, language), status(m.status)],
+                      cells: [m.driver ? tx(m.driver.name) : "-", plate(m.vehicle?.plateNumber), fmtKm(m.reading, language), fmtDate(m.date, language)],
                     }))}
                   />
                 </motion.div>

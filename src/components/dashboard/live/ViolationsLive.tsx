@@ -1,25 +1,222 @@
 "use client";
 
 // Traffic violations: fines drivers report from the mobile app with a photo
-// of the ticket. Live data from GET /violations; "violations:manage" marks a
-// fine as paid. The record does not decide who pays. No create here.
+// of the ticket, and (client decision) fines the fleet manager logs from the
+// Muroor SMS he receives. Driver-pays model: the driver pays his own fine and
+// the fleet manager marks it paid once the driver confirms
+// (POST /violations/:id/mark-paid, "violations:manage").
+//
+// Driver record: GET /violations?driverId= gives one driver's history; the
+// "Driver records" table groups every violation by driver (good / watch /
+// poor) from the same list endpoint.
+//
+// Recording from the portal (2026-12-15): users with "violations:manage" send
+// POST /violations with the driver named (NewViolation in lib/api/types.ts).
+// The vehicle defaults to the driver's current one, the date to today (never
+// in the future), photos are optional. Errors: DRIVER_NOT_FOUND,
+// VEHICLE_NOT_FOUND, NO_ASSIGNED_VEHICLE.
 
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence } from "framer-motion";
-import DataTable from "@/components/dashboard/DataTable";
-import { Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
-import { FilterBar, Toast } from "@/components/dashboard/RecordTools";
+import DataTable, { Badge } from "@/components/dashboard/DataTable";
+import CustomSelect from "@/components/dashboard/CustomSelect";
+import DatePicker from "@/components/dashboard/DatePicker";
+import { Block, Page, toggleCard } from "@/components/dashboard/ModulePage";
+import { Field, FilterBar, NumberInput, RecordModal, TextInput, Toast } from "@/components/dashboard/RecordTools";
 import { FileGallery, FileLightbox, FileThumbs } from "@/components/dashboard/live/Evidence";
-import { ActionButton, ActionDialog, Dialog, DriverCell, Fact, LiveState, Pager, Refreshing, VehicleCell, countText, useDebounced, useFleetOptions } from "@/components/dashboard/live/LiveKit";
+import { FileUploadField, type Attached } from "@/components/dashboard/live/FileUpload";
+import { ActionButton, ActionDialog, Dialog, DriverCell, Fact, FormError, LiveState, Pager, Refreshing, VehicleCell, countText, useDebounced, useFleetOptions } from "@/components/dashboard/live/LiveKit";
 import { api } from "@/lib/api/client";
 import { useApi, useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
-import type { ApiViolation } from "@/lib/api/types";
+import type { ApiDriver, ApiViolation, NewViolation, RecordSummary, ViolationStatus } from "@/lib/api/types";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
-import { STATUS, fmtDate, fmtSAR } from "@/lib/fleet-data";
-import { useT } from "@/lib/translations";
+import { fmtDate, fmtSAR, todayISO } from "@/lib/fleet-data";
+import { useT, type Bi } from "@/lib/translations";
 
 const PAGE_SIZE = 20;
+const TEXT_MAX = 200;
+
+/** Driver-pays wording for the API's two statuses. */
+const PAY_LABEL: Record<ViolationStatus, { label: Bi; tone: "bad" | "good" }> = {
+  unpaid: { label: { en: "Driver to pay", ar: "على السائق دفعها" }, tone: "bad" },
+  paid: { label: { en: "Paid by driver", ar: "دفعها السائق" }, tone: "good" },
+};
+
+function PayStatus({ status }: { status: ViolationStatus }) {
+  const { tx } = useT();
+  return <Badge label={tx(PAY_LABEL[status].label)} tone={PAY_LABEL[status].tone} />;
+}
+
+// ---------- Driver record (good / bad driver) ----------
+
+type Standing = "good" | "watch" | "poor";
+const STANDING: Record<Standing, { label: Bi; tone: "good" | "warn" | "bad" }> = {
+  good: { label: { en: "Good", ar: "جيد" }, tone: "good" },
+  watch: { label: { en: "Watch", ar: "تحت المتابعة" }, tone: "warn" },
+  poor: { label: { en: "Poor", ar: "ضعيف" }, tone: "bad" },
+};
+/** Violations in the last 12 months: none or one is good, two or three is watch, more is poor. */
+const standingOf = (lastYear: number): Standing => (lastYear <= 1 ? "good" : lastYear <= 3 ? "watch" : "poor");
+
+type DriverRecord = { driver: RecordSummary | null; driverId: string; count: number; lastYear: number; fines: number; unpaid: number; unpaidFines: number; last: string };
+
+function yearAgoISO() {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function recordsByDriver(list: ApiViolation[]): DriverRecord[] {
+  const since = yearAgoISO();
+  const map = new Map<string, DriverRecord>();
+  for (const v of list) {
+    const r = map.get(v.driverId) ?? { driver: v.driver, driverId: v.driverId, count: 0, lastYear: 0, fines: 0, unpaid: 0, unpaidFines: 0, last: v.date };
+    r.count += 1;
+    r.fines += v.fine;
+    if (v.date >= since) r.lastYear += 1;
+    if (v.status === "unpaid") {
+      r.unpaid += 1;
+      r.unpaidFines += v.fine;
+    }
+    if (v.date > r.last) r.last = v.date;
+    map.set(v.driverId, r);
+  }
+  return [...map.values()].sort((a, b) => b.lastYear - a.lastYear || b.count - a.count);
+}
+
+/** Summary strip shown when the list is narrowed to one driver. */
+function DriverSummary({ r, onClear }: { r: DriverRecord | undefined; onClear: () => void }) {
+  const { tx, language } = useT();
+  if (!r) return null;
+  const s = STANDING[standingOf(r.lastYear)];
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-neutral-100 bg-white px-5 py-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+      <div className="min-w-40">
+        <p className="text-xs text-neutral-500">{tx({ en: "Driver record", ar: "سجل السائق" })}</p>
+        <DriverCell driver={r.driver} />
+      </div>
+      <Badge label={tx(s.label)} tone={s.tone} />
+      <Fact label={tx({ en: "Last 12 months", ar: "آخر 12 شهرًا" })}>{r.lastYear}</Fact>
+      <Fact label={tx({ en: "All violations", ar: "كل المخالفات" })}>{r.count}</Fact>
+      <Fact label={tx({ en: "Total fines", ar: "إجمالي الغرامات" })}>{fmtSAR(r.fines, language)}</Fact>
+      <Fact label={tx({ en: "Still to pay", ar: "متبقٍ للدفع" })}>{fmtSAR(r.unpaidFines, language)}</Fact>
+      <button onClick={onClear} className="ms-auto text-xs font-semibold text-prime-600 hover:underline dark:text-prime-400">
+        {tx({ en: "Show all drivers", ar: "عرض كل السائقين" })}
+      </button>
+    </div>
+  );
+}
+
+// ---------- Record a violation (e.g. from the Muroor SMS) ----------
+
+/** Vehicle choice meaning "the driver's current vehicle" (the API's default). */
+const CURRENT_VEHICLE = "__current";
+
+type Draft = { driverId: string; vehicleId: string; date: string; type: string; location: string; fine: number; photos: Attached[] };
+
+function LogViolation({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
+  const { tx, language } = useT();
+  const [draft, setDraft] = useState<Draft>({ driverId: "", vehicleId: CURRENT_VEHICLE, date: todayISO(), type: "", location: "", fine: NaN, photos: [] });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const drivers = useApi(() => api.page<ApiDriver>("/drivers", { pageSize: 100 }), "drivers");
+  const { vehicleOptions } = useFleetOptions();
+  const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
+
+  const driverOptions = (drivers.data?.items ?? []).map((d) => ({ value: d.id, label: `${tx(d.name)} (${d.employeeNo})` }));
+  const driver = drivers.data?.items.find((d) => d.id === draft.driverId);
+  const current = driver?.currentVehicle ?? null;
+  const vehicleChoices = [
+    {
+      value: CURRENT_VEHICLE,
+      label: current
+        ? `${tx({ en: "Driver's current vehicle", ar: "مركبة السائق الحالية" })} (${current.plateNumber})`
+        : tx({ en: "Driver's current vehicle", ar: "مركبة السائق الحالية" }),
+    },
+    ...vehicleOptions,
+  ];
+  // The API refuses "current vehicle" for a driver who holds none.
+  const noVehicle = !!driver && draft.vehicleId === CURRENT_VEHICLE && !current;
+  const type = draft.type.trim();
+  const location = draft.location.trim();
+  const valid =
+    !!draft.driverId &&
+    !noVehicle &&
+    !!draft.date &&
+    draft.date <= todayISO() &&
+    type.length > 0 &&
+    type.length <= TEXT_MAX &&
+    location.length > 0 &&
+    location.length <= TEXT_MAX &&
+    Number.isFinite(draft.fine) &&
+    draft.fine >= 0;
+
+  async function save() {
+    if (!valid || saving) return;
+    const body: NewViolation = {
+      driverId: draft.driverId,
+      ...(draft.vehicleId !== CURRENT_VEHICLE ? { vehicleId: draft.vehicleId } : {}),
+      date: draft.date,
+      type,
+      location,
+      fine: draft.fine,
+      ...(draft.photos.length > 0 ? { photos: draft.photos.map((p) => p.id) } : {}),
+    };
+    setSaving(true);
+    setError(null);
+    try {
+      await api.post<ApiViolation>("/violations", body);
+      setDraft({ driverId: "", vehicleId: CURRENT_VEHICLE, date: todayISO(), type: "", location: "", fine: NaN, photos: [] });
+      onSaved();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <RecordModal open={open} title={tx({ en: "Record violation", ar: "تسجيل مخالفة" })} onClose={saving ? () => {} : onClose} onSave={save} canSave={valid && !saving}>
+      <p className="text-xs text-neutral-500 sm:col-span-2 dark:text-neutral-400">
+        {tx({ en: "Copy the details from the Muroor SMS. The driver pays the fine himself.", ar: "انسخ التفاصيل من رسالة المرور. يدفع السائق الغرامة بنفسه." })}
+      </p>
+      <Field label={tx({ en: "Driver", ar: "السائق" })}>
+        <CustomSelect
+          value={draft.driverId}
+          onChange={(id) => set({ driverId: id })}
+          options={driverOptions}
+          placeholder={tx({ en: "Choose the driver", ar: "اختر السائق" })}
+        />
+      </Field>
+      <Field label={tx({ en: "Vehicle", ar: "المركبة" })}>
+        <CustomSelect value={draft.vehicleId} onChange={(v) => set({ vehicleId: v })} options={vehicleChoices} error={noVehicle} />
+        {noVehicle && <p className="mt-1 text-xs text-red-600">{tx({ en: "This driver holds no vehicle. Choose the vehicle.", ar: "لا توجد مركبة لدى هذا السائق. اختر المركبة." })}</p>}
+      </Field>
+      <Field label={tx({ en: "Violation date", ar: "تاريخ المخالفة" })}>
+        <DatePicker value={draft.date} onChange={(v) => set({ date: v })} />
+        {draft.date > todayISO() && <p className="mt-1 text-xs text-red-600">{tx({ en: "The date cannot be in the future.", ar: "لا يمكن أن يكون التاريخ في المستقبل." })}</p>}
+      </Field>
+      <Field label={tx({ en: "Fine", ar: "الغرامة" })}>
+        <NumberInput value={draft.fine} onChange={(v) => set({ fine: v })} suffix={language === "ar" ? "ر.س" : "SAR"} />
+      </Field>
+      <Field label={tx({ en: "Violation", ar: "المخالفة" })}>
+        <TextInput value={draft.type} onChange={(v) => set({ type: v })} placeholder={tx({ en: "e.g. Speeding", ar: "مثال: تجاوز السرعة" })} />
+      </Field>
+      <Field label={tx({ en: "Location", ar: "الموقع" })}>
+        <TextInput value={draft.location} onChange={(v) => set({ location: v })} placeholder={tx({ en: "e.g. King Fahd Rd, Riyadh", ar: "مثال: طريق الملك فهد، الرياض" })} />
+      </Field>
+      <FileUploadField
+        label={tx({ en: "Screenshot of the SMS (optional)", ar: "لقطة من الرسالة (اختياري)" })}
+        accept="image/*,application/pdf"
+        files={draft.photos}
+        onChange={(photos) => set({ photos })}
+        max={3}
+      />
+      <FormError error={error} />
+    </RecordModal>
+  );
+}
 
 function Detail({ v, canManage, onClose, onPay, onZoom }: { v: ApiViolation; canManage: boolean; onClose: () => void; onPay: () => void; onZoom: (i: number) => void }) {
   const { tx, language } = useT();
@@ -28,8 +225,8 @@ function Detail({ v, canManage, onClose, onPay, onZoom }: { v: ApiViolation; can
       <div className="space-y-5 overflow-y-auto px-5 py-5">
         <FileGallery ids={v.photos} empty={tx({ en: "No ticket photo attached", ar: "لا توجد صورة للمخالفة" })} onZoom={onZoom} />
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Fact label={tx({ en: "Status", ar: "الحالة" })}>
-            <Status code={v.status} />
+          <Fact label={tx({ en: "Payment", ar: "الدفع" })}>
+            <PayStatus status={v.status} />
           </Fact>
           <Fact label={tx({ en: "Fine", ar: "الغرامة" })}>
             <span className="text-base">{fmtSAR(v.fine, language)}</span>
@@ -52,7 +249,7 @@ function Detail({ v, canManage, onClose, onPay, onZoom }: { v: ApiViolation; can
       </div>
       {canManage && v.status === "unpaid" && (
         <div className="flex justify-end border-t border-neutral-100 px-5 py-4 dark:border-neutral-800">
-          <ActionButton size="md" tone="good" label={tx({ en: "Mark as paid", ar: "تسجيل كمدفوعة" })} onClick={onPay} />
+          <ActionButton size="md" tone="good" label={tx({ en: "Driver confirmed payment", ar: "أكد السائق الدفع" })} onClick={onPay} />
         </div>
       )}
     </Dialog>
@@ -77,6 +274,7 @@ export default function ViolationsLive() {
   const [paying, setPaying] = useState<ApiViolation | null>(null);
   const [lightbox, setLightbox] = useState<{ ids: string[]; start: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [logging, setLogging] = useState(false);
 
   const query = { status, vehicleId, driverId, from, to, search: q };
   const { items, total, loading, fetching, error, reload } = useApiPage(
@@ -95,7 +293,7 @@ export default function ViolationsLive() {
     { header: { en: "Location", ar: "الموقع" }, value: (v) => v.location },
     { header: { en: "Fine (SAR)", ar: "الغرامة (ر.س)" }, value: (v) => v.fine },
     { header: { en: "Ticket files", ar: "ملفات المخالفة" }, value: (v) => v.photos.length },
-    { header: { en: "Status", ar: "الحالة" }, value: (v) => tx(STATUS[v.status].label) },
+    { header: { en: "Payment", ar: "الدفع" }, value: (v) => tx(PAY_LABEL[v.status].label) },
     { header: { en: "Paid on", ar: "تاريخ الدفع" }, value: (v) => v.paidAt?.slice(0, 10) },
   ];
   const onExport = async () => downloadCsv("violations", tx, await fetchAllPages<ApiViolation>("/violations", query), exportColumns);
@@ -105,6 +303,10 @@ export default function ViolationsLive() {
     return { unpaid, paid, all };
   }, "counts");
   const reloadCounts = counts.reload;
+  // Every violation, grouped by driver, for the driver records table and the one-driver summary.
+  const everything = useApi(() => fetchAllPages<ApiViolation>("/violations"), "all");
+  const records = useMemo(() => recordsByDriver(everything.data ?? []), [everything.data]);
+  const [showRecords, setShowRecords] = useState(false);
 
   const closeDetail = useCallback(() => setDetail(null), []);
   const closeLightbox = useCallback(() => setLightbox(null), []);
@@ -115,10 +317,12 @@ export default function ViolationsLive() {
     setPage(1);
   };
 
-  const statusOptions = [
-    { value: "unpaid", label: tx({ en: "Unpaid", ar: "غير مدفوعة" }) },
-    { value: "paid", label: tx({ en: "Paid", ar: "مدفوعة" }) },
-  ];
+  const statusOptions = (["unpaid", "paid"] as const).map((s) => ({ value: s, label: tx(PAY_LABEL[s].label) }));
+  const reloadAll = () => {
+    reload();
+    reloadCounts();
+    everything.reload();
+  };
   const c = counts.data;
   const filtered = Boolean(status || vehicleId || driverId || from || to || q);
 
@@ -126,10 +330,15 @@ export default function ViolationsLive() {
     <Page
       moduleKey="violations"
       onExport={onExport}
-      subtitle={{ en: "Traffic fines reported by drivers, recorded against the driver and vehicle.", ar: "المخالفات المرورية المبلغ عنها من السائقين والمسجلة على السائق والمركبة." }}
+      primaryAction={canManage ? { en: "Record violation", ar: "تسجيل مخالفة" } : undefined}
+      onPrimaryAction={() => setLogging(true)}
+      subtitle={{
+        en: "Traffic fines from drivers and from the Muroor SMS, recorded against the driver and vehicle. Drivers pay their own fines; mark a fine paid once the driver confirms.",
+        ar: "المخالفات المرورية من السائقين ومن رسائل المرور، مسجلة على السائق والمركبة. يدفع السائقون غراماتهم بأنفسهم، سجّل الدفع بعد تأكيد السائق.",
+      }}
       stats={[
-        { label: { en: "Unpaid fines", ar: "مخالفات غير مدفوعة" }, value: countText(c?.unpaid), tone: "bad", ...toggleCard(status, "unpaid", filter(setStatus)) },
-        { label: { en: "Paid", ar: "مدفوعة" }, value: countText(c?.paid), tone: "good", ...toggleCard(status, "paid", filter(setStatus)) },
+        { label: { en: "Driver to pay", ar: "على السائق دفعها" }, value: countText(c?.unpaid), tone: "bad", ...toggleCard(status, "unpaid", filter(setStatus)) },
+        { label: { en: "Paid by driver", ar: "دفعها السائق" }, value: countText(c?.paid), tone: "good", ...toggleCard(status, "paid", filter(setStatus)) },
         { label: { en: "All violations", ar: "كل المخالفات" }, value: countText(c?.all), onClick: () => filter(setStatus)(""), active: false },
       ]}
     >
@@ -161,6 +370,82 @@ export default function ViolationsLive() {
         />
       </Block>
 
+      {driverId && (
+        <Block>
+          <DriverSummary r={records.find((r) => r.driverId === driverId)} onClear={() => filter(setDriverId)("")} />
+        </Block>
+      )}
+
+      <Block>
+        <div className="rounded-xl border border-neutral-100 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+          <button
+            onClick={() => setShowRecords((x) => !x)}
+            aria-expanded={showRecords}
+            className="flex w-full items-center justify-between gap-3 px-5 py-4 text-start"
+          >
+            <span>
+              <span className="block font-semibold text-foreground">{tx({ en: "Driver records", ar: "سجلات السائقين" })}</span>
+              <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                {tx({
+                  en: "Violations per driver. Good: up to 1 in the last 12 months, Watch: 2 to 3, Poor: more.",
+                  ar: "المخالفات لكل سائق. جيد: مخالفة واحدة أو أقل خلال 12 شهرًا، تحت المتابعة: من 2 إلى 3، ضعيف: أكثر.",
+                })}
+              </span>
+            </span>
+            <span className="flex items-center gap-2 text-xs text-neutral-500">
+              {everything.data && (
+                <>
+                  <Badge label={`${records.filter((r) => standingOf(r.lastYear) === "poor").length} ${tx(STANDING.poor.label)}`} tone="bad" />
+                  <Badge label={`${records.filter((r) => standingOf(r.lastYear) === "watch").length} ${tx(STANDING.watch.label)}`} tone="warn" />
+                </>
+              )}
+              <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={`transition-transform ${showRecords ? "rotate-180" : ""}`} aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </span>
+          </button>
+          {showRecords && (
+            <div className="border-t border-neutral-100 dark:border-neutral-800">
+              <LiveState loading={everything.loading} error={everything.error} onRetry={everything.reload}>
+                <DataTable
+                  title=""
+                  searchable={false}
+                  empty={tx({ en: "No violations recorded for any driver.", ar: "لا توجد مخالفات مسجلة لأي سائق." })}
+                  headers={[
+                    tx({ en: "Driver", ar: "السائق" }),
+                    tx({ en: "Standing", ar: "التقييم" }),
+                    tx({ en: "Last 12 months", ar: "آخر 12 شهرًا" }),
+                    tx({ en: "All violations", ar: "كل المخالفات" }),
+                    tx({ en: "Total fines", ar: "إجمالي الغرامات" }),
+                    tx({ en: "Still to pay", ar: "متبقٍ للدفع" }),
+                    tx({ en: "Last violation", ar: "آخر مخالفة" }),
+                    "",
+                  ]}
+                  rows={records.map((r) => {
+                    const st = STANDING[standingOf(r.lastYear)];
+                    return {
+                      key: `rec-${r.driverId}`,
+                      cells: [
+                        <DriverCell key="d" driver={r.driver} />,
+                        <Badge key="s" label={tx(st.label)} tone={st.tone} />,
+                        <span key="y" className="font-semibold text-foreground">{r.lastYear}</span>,
+                        r.count,
+                        fmtSAR(r.fines, language),
+                        <span key="u" className={r.unpaid ? "font-semibold text-red-600 dark:text-red-400" : ""}>{fmtSAR(r.unpaidFines, language)}</span>,
+                        fmtDate(r.last, language),
+                        <button key="o" onClick={() => filter(setDriverId)(r.driverId)} className="text-xs font-semibold whitespace-nowrap text-prime-600 hover:underline dark:text-prime-400">
+                          {tx({ en: "View history", ar: "عرض السجل" })}
+                        </button>,
+                      ],
+                    };
+                  })}
+                />
+              </LiveState>
+            </div>
+          )}
+        </div>
+      </Block>
+
       <Block>
         <LiveState loading={loading} error={error} onRetry={reload}>
           <Refreshing on={fetching} />
@@ -177,7 +462,7 @@ export default function ViolationsLive() {
               tx({ en: "Location", ar: "الموقع" }),
               tx({ en: "Fine", ar: "الغرامة" }),
               tx({ en: "Ticket", ar: "صورة المخالفة" }),
-              tx({ en: "Status", ar: "الحالة" }),
+              tx({ en: "Payment", ar: "الدفع" }),
               "",
             ]}
             rows={items.map((v) => ({
@@ -193,7 +478,7 @@ export default function ViolationsLive() {
                 v.location,
                 <span key="f" className="font-semibold text-foreground">{fmtSAR(v.fine, language)}</span>,
                 <FileThumbs key="ph" ids={v.photos} onOpen={() => setLightbox({ ids: v.photos, start: 0 })} />,
-                <Status key="s" code={v.status} />,
+                <PayStatus key="s" status={v.status} />,
                 canManage && v.status === "unpaid" ? (
                   <ActionButton key="a" tone="good" label={tx({ en: "Mark paid", ar: "تسجيل الدفع" })} onClick={() => setPaying(v)} />
                 ) : (
@@ -213,24 +498,32 @@ export default function ViolationsLive() {
         {paying && (
           <ActionDialog
             key={`pay-${paying.id}`}
-            title={tx({ en: "Mark violation as paid", ar: "تسجيل المخالفة كمدفوعة" })}
+            title={tx({ en: "Driver paid the fine", ar: "دفع السائق الغرامة" })}
             summary={
               <>
                 <span dir="ltr" className="font-semibold text-foreground">{paying.ref}</span>
                 {" - "}
                 {paying.type}
+                {paying.driver && (
+                  <>
+                    {" - "}
+                    {tx(paying.driver.name)}
+                  </>
+                )}
                 {" : "}
                 <span className="font-semibold text-foreground">{fmtSAR(paying.fine, language)}</span>
               </>
             }
-            note={tx({ en: "Confirms the fine has been paid. This cannot be undone.", ar: "يؤكد أن الغرامة قد دُفعت. لا يمكن التراجع عن ذلك." })}
+            note={tx({
+              en: "The driver pays his own fines. Mark it paid only once the driver has confirmed the payment (for example by sending the receipt). This cannot be undone.",
+              ar: "يدفع السائق غراماته بنفسه. سجّل الدفع فقط بعد أن يؤكد السائق السداد (مثلًا بإرسال الإيصال). لا يمكن التراجع عن ذلك.",
+            })}
             confirm={tx({ en: "Mark as paid", ar: "تسجيل كمدفوعة" })}
             tone="good"
             run={() => api.post<ApiViolation>(`/violations/${paying.id}/mark-paid`)}
             onClose={() => setPaying(null)}
             onDone={(result, stale) => {
-              reload();
-              reloadCounts();
+              reloadAll();
               if (stale) return;
               setPaying(null);
               if (result && detail?.id === (result as ApiViolation).id) setDetail(result as ApiViolation);
@@ -240,6 +533,15 @@ export default function ViolationsLive() {
         )}
         {lightbox && <FileLightbox key="lb" ids={lightbox.ids} start={lightbox.start} onClose={closeLightbox} />}
       </AnimatePresence>
+      <LogViolation
+        open={logging}
+        onClose={() => setLogging(false)}
+        onSaved={() => {
+          setLogging(false);
+          reloadAll();
+          setToast(tx({ en: "Violation recorded", ar: "تم تسجيل المخالفة" }));
+        }}
+      />
       <Toast message={toast} onDone={clearToast} />
     </Page>
   );

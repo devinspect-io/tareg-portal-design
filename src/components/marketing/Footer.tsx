@@ -1,6 +1,5 @@
 import Link from "next/link";
-import Image from "next/image";
-import logo from "@/assets/logo-dark-bg.png";
+import BrandLogo from "@/components/BrandLogo";
 
 const QUICK_LINKS = [
   { label: "Services", href: "#services" },
@@ -18,10 +17,7 @@ export default function Footer() {
       <div className="mx-auto grid max-w-7xl gap-10 px-5 md:grid-cols-2 md:px-8 lg:grid-cols-5">
         <div className="lg:col-span-2">
           <div className="flex items-center gap-2.5">
-            <Image src={logo} alt="" width={30} height={25} className="h-[25px] w-auto" />
-            <span className="font-[family-name:var(--font-display)] text-base font-bold">
-              Tareg
-            </span>
+            <BrandLogo tone="onDark" height={30} />
           </div>
           <p className="mt-4 max-w-xs text-sm text-white/60">
             Freight, warehousing, and fleet management across the UAE and

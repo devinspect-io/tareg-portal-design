@@ -2,8 +2,10 @@
 
 // Approvals: requests drivers send from the mobile app (maintenance, emergency
 // repair, tyres, battery, expense claim). Driver → Assistant → Fleet Manager;
-// the Fleet Manager can approve without the Assistant. Approving or closing
-// only moves the status. The server decides whose turn it is: every row
+// the Fleet Manager can approve without the Assistant, optionally naming the
+// supplier details (free text) the driver takes the vehicle to.
+// "Completed" (POST /approvals/:id/close) asks for the next service and
+// creates the completed maintenance record. The server decides whose turn it is: every row
 // carries canApprove / canReject / canClose for the signed-in role, and the
 // buttons follow those flags only.
 
@@ -12,6 +14,8 @@ import { AnimatePresence } from "framer-motion";
 import DataTable from "@/components/dashboard/DataTable";
 import { ApprovalChain, Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
 import { FilterBar, Toast } from "@/components/dashboard/RecordTools";
+import { CompleteRequestDialog } from "@/components/dashboard/live/CompleteRequest";
+import { NO_SUPPLIER, SupplierDraftFields, SupplierInfo, supplierBody, supplierDraftOf, supplierProblem, type SupplierDraft } from "@/components/dashboard/live/SupplierFields";
 import { FileGallery, FileLightbox, FileThumbs } from "@/components/dashboard/live/Evidence";
 import {
   APPROVAL_TYPE_LABEL,
@@ -37,6 +41,15 @@ import { useT } from "@/lib/translations";
 
 const PAGE_SIZE = 20;
 const REASON_MAX = 500;
+
+/** Requests that send the vehicle somewhere for work (an expense claim does not). */
+const sendsToSupplier = (a: ApiApproval) => a.type !== "expenseClaim";
+
+/** The amount is optional on newer requests. */
+function Amount({ value, className = "" }: { value: number | null; className?: string }) {
+  const { tx, language } = useT();
+  return value === null ? <span className="text-neutral-400">{tx({ en: "Not given", ar: "غير محدد" })}</span> : <span className={className}>{fmtSAR(value, language)}</span>;
+}
 
 type Kind = "approve" | "reject" | "close";
 type Action = { a: ApiApproval; kind: Kind };
@@ -70,7 +83,7 @@ function Actions({ a, onAct, size = "sm" }: { a: ApiApproval; onAct: (x: Action)
     <span className="flex gap-1.5">
       {a.canApprove && <ActionButton size={size} tone="good" label={tx({ en: "Approve", ar: "اعتماد" })} onClick={() => onAct({ a, kind: "approve" })} />}
       {a.canReject && <ActionButton size={size} tone="bad" outline label={tx({ en: "Reject", ar: "رفض" })} onClick={() => onAct({ a, kind: "reject" })} />}
-      {a.canClose && <ActionButton size={size} tone="info" label={tx({ en: "Close request", ar: "إغلاق الطلب" })} onClick={() => onAct({ a, kind: "close" })} />}
+      {a.canClose && <ActionButton size={size} tone="good" label={tx({ en: "Completed", ar: "مكتمل" })} onClick={() => onAct({ a, kind: "close" })} />}
     </span>
   );
 }
@@ -83,7 +96,7 @@ function Detail({ a, onClose, onAct, onZoom }: { a: ApiApproval; onClose: () => 
     ...(a.assistantApprovedAt ? [{ label: tx({ en: "Passed on by the Assistant", ar: "مرّره المساعد" }), at: a.assistantApprovedAt }] : []),
     ...(a.approvedAt ? [{ label: tx({ en: "Approved", ar: "تم الاعتماد" }), at: a.approvedAt }] : []),
     ...(a.rejectedAt ? [{ label: tx({ en: "Rejected", ar: "تم الرفض" }), at: a.rejectedAt }] : []),
-    ...(a.closedAt ? [{ label: tx({ en: "Closed", ar: "تم الإغلاق" }), at: a.closedAt }] : []),
+    ...(a.closedAt ? [{ label: tx({ en: "Completed", ar: "اكتمل" }), at: a.closedAt }] : []),
   ];
   return (
     <Dialog wide title={`${tx({ en: "Request", ar: "طلب" })} ${a.ref}`} onClose={onClose}>
@@ -97,7 +110,7 @@ function Detail({ a, onClose, onAct, onZoom }: { a: ApiApproval; onClose: () => 
           </Fact>
           <Fact label={tx({ en: "Request type", ar: "نوع الطلب" })}>{tx(APPROVAL_TYPE_LABEL[a.type])}</Fact>
           <Fact label={tx({ en: "Estimated amount", ar: "المبلغ التقديري" })}>
-            <span className="text-base">{fmtSAR(a.amount, language)}</span>
+            <Amount value={a.amount} className="text-base" />
           </Fact>
           <Fact label={tx({ en: "Submitted on", ar: "تاريخ الإرسال" })}>{fmtDate(a.date, language)}</Fact>
           <Fact label={tx({ en: "Driver", ar: "السائق" })}>
@@ -109,6 +122,11 @@ function Detail({ a, onClose, onAct, onZoom }: { a: ApiApproval; onClose: () => 
           <Fact label={tx({ en: "Driver's note", ar: "ملاحظة السائق" })} wide>
             <span className="font-normal whitespace-pre-line">{a.note}</span>
           </Fact>
+          {a.supplier && (
+            <Fact label={tx({ en: "Supplier", ar: "المورد" })} wide>
+              <SupplierInfo supplier={a.supplier} />
+            </Fact>
+          )}
         </div>
         {photos.length > 0 && (
           <div className="space-y-2">
@@ -155,6 +173,7 @@ export default function ApprovalsLive() {
   const [lightbox, setLightbox] = useState<{ ids: string[]; start: number } | null>(null);
   const [action, setAction] = useState<Action | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [supplier, setSupplier] = useState<SupplierDraft>(NO_SUPPLIER);
 
   const query = { status, type, vehicleId, driverId, search: q };
   const { items, total, loading, fetching, error, reload } = useApiPage(
@@ -172,6 +191,7 @@ export default function ApprovalsLive() {
     { header: { en: "Driver", ar: "السائق" }, value: (a) => (a.driver ? tx(a.driver.name) : "") },
     { header: { en: "Vehicle", ar: "المركبة" }, value: (a) => a.vehicle?.plateNumber },
     { header: { en: "Amount (SAR)", ar: "المبلغ (ر.س)" }, value: (a) => a.amount },
+    { header: { en: "Supplier details", ar: "تفاصيل المورد" }, value: (a) => a.supplier?.name },
     { header: { en: "Photos", ar: "الصور" }, value: (a) => a.photos?.length ?? 0 },
     { header: { en: "Status", ar: "الحالة" }, value: (a) => tx(STATUS[a.status].label) },
     { header: { en: "Rejection reason", ar: "سبب الرفض" }, value: (a) => a.rejectionReason },
@@ -183,6 +203,12 @@ export default function ApprovalsLive() {
     return { assistant, fleet, approved, rejected };
   }, "counts");
   const reloadCounts = counts.reload;
+
+  // An earlier approver's supplier starts the form (approving again replaces it).
+  const openAction = (x: Action) => {
+    setSupplier(x.kind === "approve" ? supplierDraftOf(x.a.supplier) : NO_SUPPLIER);
+    setAction(x);
+  };
 
   const closeDetail = useCallback(() => setDetail(null), []);
   const clearToast = useCallback(() => setToast(null), []);
@@ -207,7 +233,7 @@ export default function ApprovalsLive() {
       kind === "reject"
         ? tx({ en: "Request rejected", ar: "تم رفض الطلب" })
         : kind === "close"
-          ? tx({ en: "Request closed", ar: "تم إغلاق الطلب" })
+          ? tx({ en: "Request completed", ar: "تم تسجيل الطلب كمكتمل" })
           : updated.status === "approved"
             ? tx({ en: "Request approved", ar: "تم اعتماد الطلب" })
             : tx({ en: "Passed to the Fleet Manager", ar: "تم تمريره إلى مدير الأسطول" }),
@@ -222,7 +248,7 @@ export default function ApprovalsLive() {
         pendingFleetManager: { en: "With the Fleet Manager", ar: "لدى مدير الأسطول" },
         approved: { en: "Approved", ar: "معتمد" },
         rejected: { en: "Rejected", ar: "مرفوض" },
-        closed: { en: "Closed", ar: "مغلق" },
+        closed: { en: "Completed", ar: "مكتمل" },
       }[s],
     ),
   }));
@@ -230,27 +256,19 @@ export default function ApprovalsLive() {
   const c = counts.data;
   const filtered = Boolean(status || type || vehicleId || driverId || q);
 
-  const dialogText: Record<Kind, { title: string; confirm: string; note: string }> = {
+  const dialogText: Record<Exclude<Kind, "close">, { title: string; confirm: string; note: string }> = {
     approve: {
       title: tx({ en: "Approve request", ar: "اعتماد الطلب" }),
       confirm: tx({ en: "Approve", ar: "اعتماد" }),
       note: tx({
-        en: "Approving moves the request to its next step. It only changes the status: no maintenance record, invoice or vehicle change is created.",
-        ar: "ينقل الاعتماد الطلب إلى خطوته التالية. يغيّر الحالة فقط ولا ينشئ سجل صيانة أو فاتورة أو تغييرًا على المركبة.",
+        en: "Approving moves the request to its next step. You can add the supplier details the driver needs; the driver's app shows them. A later approver's details replace these.",
+        ar: "ينقل الاعتماد الطلب إلى خطوته التالية. يمكنك إضافة تفاصيل المورد التي يحتاجها السائق وتظهر في تطبيقه. تحل تفاصيل المعتمد اللاحق محل هذه التفاصيل.",
       }),
     },
     reject: {
       title: tx({ en: "Reject request", ar: "رفض الطلب" }),
       confirm: tx({ en: "Reject", ar: "رفض" }),
       note: tx({ en: "A rejection is final. The driver can submit a new request.", ar: "الرفض نهائي. يمكن للسائق إرسال طلب جديد." }),
-    },
-    close: {
-      title: tx({ en: "Close request", ar: "إغلاق الطلب" }),
-      confirm: tx({ en: "Close request", ar: "إغلاق الطلب" }),
-      note: tx({
-        en: "Close the request once the invoice or completed work is in. This only changes the status.",
-        ar: "أغلق الطلب بعد وصول الفاتورة أو اكتمال العمل. يغيّر ذلك الحالة فقط.",
-      }),
     },
   };
 
@@ -262,7 +280,7 @@ export default function ApprovalsLive() {
       stats={[
         { label: { en: "With the Assistant", ar: "لدى المساعد" }, value: countText(c?.assistant), tone: "warn", ...toggleCard(status, "pendingAssistant", filter(setStatus)) },
         { label: { en: "With the Fleet Manager", ar: "لدى مدير الأسطول" }, value: countText(c?.fleet), tone: "warn", ...toggleCard(status, "pendingFleetManager", filter(setStatus)) },
-        { label: { en: "Approved, to close", ar: "معتمدة بانتظار الإغلاق" }, value: countText(c?.approved), tone: "good", ...toggleCard(status, "approved", filter(setStatus)) },
+        { label: { en: "Approved, to complete", ar: "معتمدة بانتظار الإكمال" }, value: countText(c?.approved), tone: "good", ...toggleCard(status, "approved", filter(setStatus)) },
         { label: { en: "Rejected", ar: "مرفوضة" }, value: countText(c?.rejected), tone: "bad", ...toggleCard(status, "rejected", filter(setStatus)) },
       ]}
     >
@@ -304,6 +322,7 @@ export default function ApprovalsLive() {
               tx({ en: "Driver", ar: "السائق" }),
               tx({ en: "Vehicle", ar: "المركبة" }),
               tx({ en: "Amount", ar: "المبلغ" }),
+              tx({ en: "Supplier", ar: "المورد" }),
               tx({ en: "Photos", ar: "الصور" }),
               tx({ en: "Approval chain", ar: "مسار الموافقة" }),
               tx({ en: "Status", ar: "الحالة" }),
@@ -322,12 +341,13 @@ export default function ApprovalsLive() {
                 </span>,
                 <DriverCell key="d" driver={a.driver} />,
                 <VehicleCell key="v" vehicle={a.vehicle} />,
-                <span key="am" className="font-semibold text-foreground">{fmtSAR(a.amount, language)}</span>,
+                <Amount key="am" value={a.amount} className="font-semibold text-foreground" />,
+                <SupplierInfo key="sup" supplier={a.supplier} />,
                 <FileThumbs key="ph" ids={a.photos ?? []} onOpen={() => setLightbox({ ids: a.photos ?? [], start: 0 })} />,
                 <ApprovalChain key="c" steps={stepsOf(a)} />,
                 <Status key="s" code={a.status} />,
                 a.canApprove || a.canReject || a.canClose ? (
-                  <Actions key="a" a={a} onAct={setAction} />
+                  <Actions key="a" a={a} onAct={openAction} />
                 ) : (
                   <button key="o" onClick={() => setDetail(a)} className="text-xs font-semibold text-prime-600 hover:underline dark:text-prime-400">
                     {tx({ en: "View", ar: "عرض" })}
@@ -341,12 +361,23 @@ export default function ApprovalsLive() {
       </Block>
 
       <AnimatePresence>
-        {detail && <Detail key="detail" a={detail} onClose={closeDetail} onAct={setAction} onZoom={(i) => setLightbox({ ids: detail.photos ?? [], start: i })} />}
+        {detail && <Detail key="detail" a={detail} onClose={closeDetail} onAct={openAction} onZoom={(i) => setLightbox({ ids: detail.photos ?? [], start: i })} />}
         {lightbox && <FileLightbox key="lb" ids={lightbox.ids} start={lightbox.start} onClose={() => setLightbox(null)} />}
-        {action && (
+        {action?.kind === "close" && (
+          <CompleteRequestDialog
+            key={`close-${action.a.id}`}
+            a={action.a}
+            onClose={() => setAction(null)}
+            onDone={(result, stale) => done("close", result, stale)}
+          />
+        )}
+        {action && action.kind !== "close" && (() => {
+          const kind = action.kind;
+          const withSupplier = kind === "approve" && sendsToSupplier(action.a);
+          return (
           <ActionDialog
-            key={`${action.kind}-${action.a.id}`}
-            title={dialogText[action.kind].title}
+            key={`${kind}-${action.a.id}`}
+            title={dialogText[kind].title}
             summary={
               <>
                 <span dir="ltr" className="font-semibold text-foreground">{action.a.ref}</span>
@@ -358,23 +389,41 @@ export default function ApprovalsLive() {
                     <span dir="ltr">{action.a.vehicle.plateNumber}</span>
                   </>
                 )}
-                {" : "}
-                <span className="font-semibold text-foreground">{fmtSAR(action.a.amount, language)}</span>
+                {action.a.amount !== null && (
+                  <>
+                    {" : "}
+                    <span className="font-semibold text-foreground">{fmtSAR(action.a.amount, language)}</span>
+                  </>
+                )}
               </>
             }
-            note={dialogText[action.kind].note}
-            confirm={dialogText[action.kind].confirm}
-            tone={action.kind === "approve" ? "good" : action.kind === "reject" ? "bad" : "info"}
+            note={dialogText[kind].note}
+            confirm={dialogText[kind].confirm}
+            tone={kind === "approve" ? "good" : "bad"}
             text={
-              action.kind === "reject"
+              kind === "reject"
                 ? { label: tx({ en: "Reason for rejection", ar: "سبب الرفض" }), hint: tx({ en: "The driver will see this reason in their app.", ar: "سيظهر هذا السبب للسائق في تطبيقه." }), required: true, max: REASON_MAX }
                 : undefined
             }
-            run={(reason) => api.post<ApiApproval>(`/approvals/${action.a.id}/${action.kind}`, action.kind === "reject" ? { reason } : undefined)}
-            onClose={() => setAction(null)}
-            onDone={(result, stale) => done(action.kind, result, stale)}
+            fields={withSupplier ? <SupplierDraftFields value={supplier} onChange={setSupplier} /> : undefined}
+            fieldsValid={!withSupplier || supplierProblem(supplier) === null}
+            run={async (reason) => {
+              const chosen = withSupplier ? supplierBody(supplier) : undefined;
+              const body = kind === "reject" ? { reason } : chosen ? { supplier: chosen } : undefined;
+              const result = await api.post<ApiApproval>(`/approvals/${action.a.id}/${kind}`, body);
+              return result;
+            }}
+            onClose={() => {
+              setAction(null);
+              setSupplier(NO_SUPPLIER);
+            }}
+            onDone={(result, stale) => {
+              if (!stale) setSupplier(NO_SUPPLIER);
+              done(kind, result, stale);
+            }}
           />
-        )}
+          );
+        })()}
       </AnimatePresence>
       <Toast message={toast} onDone={clearToast} />
     </Page>

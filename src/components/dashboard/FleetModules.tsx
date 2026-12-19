@@ -19,13 +19,16 @@ import DriversLive from "@/components/dashboard/live/DriversLive";
 import AssignmentsLive from "@/components/dashboard/live/AssignmentsLive";
 import ApprovalsLive from "@/components/dashboard/live/ApprovalsLive";
 import BreakdownsLive from "@/components/dashboard/live/BreakdownsLive";
-import MaintenanceLive from "@/components/dashboard/live/MaintenanceLive";
+import MaintenanceJobsLive from "@/components/dashboard/live/MaintenanceJobsLive";
 import AccidentsLive from "@/components/dashboard/live/AccidentsLive";
 import ViolationsLive from "@/components/dashboard/live/ViolationsLive";
 import ComplianceLive from "@/components/dashboard/live/ComplianceLive";
 import HistoryLive from "@/components/dashboard/live/HistoryLive";
-import ExpensesLive from "@/components/dashboard/live/ExpensesLive";
+import InvoicesLive from "@/components/dashboard/live/InvoicesLive";
 import SettingsLive from "@/components/dashboard/live/SettingsLive";
+import ReportsLive from "@/components/dashboard/live/ReportsLive";
+import { SendNotification } from "@/components/dashboard/live/SendNotification";
+import { useCan } from "@/lib/api/session";
 import { ApprovalChain, Block, ExpiryCell, Page, Status, section, toggleCard, useCardFilter } from "@/components/dashboard/ModulePage";
 import {
   ACCIDENTS,
@@ -1216,6 +1219,8 @@ function periodRange(p: Period): { from: string; to: string } {
   return { from: "", to: "" };
 }
 
+// PARKED: mock version, replaced by live/ReportsLive.tsx (real figures from the list endpoints).
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function ReportsView() {
   const { tx, language } = useT();
   const { items: accidents } = useAccidentStore();
@@ -1429,6 +1434,10 @@ function NotificationsView({ onNavigate }: { onNavigate: (key: ModuleKey) => voi
   const { items, unread, markAllRead } = useNotifications();
   const [priority, setPriority] = useState<PriorityFilter>("all");
   const [category, setCategory] = useState<CategoryFilter>("all");
+  const [sending, setSending] = useState(false);
+  const [sentToast, setSentToast] = useState<string | null>(null);
+  // Sending to drivers is ready in the portal; the API has no send endpoint yet (see SendNotification).
+  const canSend = useCan()("notifications:view");
 
   const inPriority = items.filter((n) => priority === "all" || n.priority === priority);
   const categoryChips: { key: CategoryFilter; label: string; count: number }[] = [
@@ -1447,6 +1456,8 @@ function NotificationsView({ onNavigate }: { onNavigate: (key: ModuleKey) => voi
   return (
     <Page
       moduleKey="notifications"
+      primaryAction={canSend ? { en: "Send to drivers", ar: "إرسال إلى السائقين" } : undefined}
+      onPrimaryAction={() => setSending(true)}
       subtitle={{ en: "Alerts by priority and category: incidents, approvals, expiries, submissions and expenses.", ar: "التنبيهات حسب الأولوية والفئة: الحوادث والموافقات والصلاحيات والقراءات والمصروفات." }}
       stats={[
         { label: { en: "High priority (unread / total)", ar: "أولوية عالية (غير مقروءة / الإجمالي)" }, value: perPriority("high"), tone: "bad" },
@@ -1490,6 +1501,15 @@ function NotificationsView({ onNavigate }: { onNavigate: (key: ModuleKey) => voi
         </div>
         <NotificationList onNavigate={onNavigate} priority={priority} category={category} />
       </motion.div>
+      <SendNotification
+        open={sending}
+        onClose={() => setSending(false)}
+        onSent={() => {
+          setSending(false);
+          setSentToast(tx({ en: "Notification sent", ar: "تم إرسال الإشعار" }));
+        }}
+      />
+      <Toast message={sentToast} onDone={() => setSentToast(null)} />
     </Page>
   );
 }
@@ -1789,16 +1809,16 @@ export default function FleetModule({ moduleKey, onNavigate }: { moduleKey: Modu
     case "drivers": return <DriversLive />;
     case "assignments": return <AssignmentsLive />;
     case "mileage": return <MileageLive />;
-    case "maintenance": return <MaintenanceLive />;
+    case "maintenance": return <MaintenanceJobsLive />;
     case "breakdowns": return <BreakdownsLive />;
     case "approvals": return <ApprovalsLive />;
     case "accidents": return <AccidentsLive />;
     case "violations": return <ViolationsLive />;
     case "compliance": return <ComplianceLive />;
     case "fuel": return <FuelView />;
-    case "expenses": return <ExpensesLive />;
+    case "expenses": return <InvoicesLive />;
     case "history": return <HistoryLive />;
-    case "reports": return <ReportsView />;
+    case "reports": return <ReportsLive />;
     case "notifications": return <NotificationsView onNavigate={onNavigate} />;
     case "users": return <UsersLive />;
     case "settings": return <SettingsLive />;

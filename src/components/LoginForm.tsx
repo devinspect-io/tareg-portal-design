@@ -12,9 +12,7 @@ import {
   useSpring,
   useTransform,
 } from "framer-motion";
-import Image from "next/image";
-import logo from "@/assets/logo-white-bg.png";
-import RouteBackground from "@/components/RouteBackground";
+import BrandLogo from "@/components/BrandLogo";
 import Loader from "@/components/Loader";
 import LanguageToggle from "@/components/dashboard/LanguageToggle";
 import { useT } from "@/lib/translations";
@@ -182,14 +180,15 @@ export default function LoginForm() {
       onMouseMove={reduceMotion ? undefined : handleMouseMove}
       className="always-light relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-b from-white to-prime-50 px-4 text-neutral-900"
     >
-      <RouteBackground />
+      {/* The animated route pattern (RouteBackground: wheel, gear, tire tracks,
+          streaks) was removed at the client's request for a cleaner page.
+          The component is kept, unused, in components/RouteBackground.tsx. */}
 
       <Link
         href="/home"
         className="absolute top-6 start-6 z-10 flex items-center gap-2 text-neutral-900 transition-opacity hover:opacity-70 sm:top-8 sm:start-8"
       >
-        <Image src={logo} alt="" width={32} height={27} className="h-[27px] w-auto" />
-        <span className="text-sm font-bold tracking-wide">{t("brandName")}</span>
+        <BrandLogo height={30} />
       </Link>
 
       <div className="absolute top-6 end-6 z-10 sm:top-8 sm:end-8">
@@ -228,7 +227,7 @@ export default function LoginForm() {
           }`}
         >
           <motion.div variants={item} className="flex justify-center">
-            <Image src={logo} alt="" width={54} height={46} className="h-[46px] w-auto" priority />
+            <BrandLogo height={52} priority />
           </motion.div>
 
           <motion.h1

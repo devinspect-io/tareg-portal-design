@@ -11,7 +11,7 @@
 // (same convention, host without /api/v1). When it is not set they fall back to
 // the API host, where a gateway routes /api/v1/files to the files service.
 
-import type { Paged } from "@/lib/api/types";
+import type { ApiFileInfo, Paged } from "@/lib/api/types";
 
 const BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/+$/, "");
 const TOKEN_KEY = "tareg.token";
@@ -124,8 +124,33 @@ async function requestBlob(path: string): Promise<Blob> {
   return res.blob();
 }
 
+/**
+ * Uploads one photo or PDF to the files service (POST /files, multipart field
+ * `file`) and returns its metadata. Records then keep only the returned id.
+ */
+async function uploadFile(file: File): Promise<ApiFileInfo> {
+  if (!apiConfigured) throw new ApiError(0, "NOT_CONFIGURED", "NEXT_PUBLIC_API_BASE_URL is not set");
+  const token = getToken();
+  const form = new FormData();
+  form.append("file", file);
+  let res: Response;
+  try {
+    res = await fetch(buildUrl("/files", undefined, FILES_BASE), { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form });
+  } catch {
+    throw new ApiError(0, "NETWORK", "Could not reach the server");
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    const err = json?.error ?? {};
+    if (res.status === 401 && token) onUnauthorized?.();
+    throw new ApiError(res.status, err.code ?? `HTTP_${res.status}`, err.message ?? res.statusText, err.details);
+  }
+  return (json?.data ?? json) as ApiFileInfo;
+}
+
 export const api = {
   blob: requestBlob,
+  upload: uploadFile,
   get: <T>(path: string, query?: Query) => request<T>("GET", path, { query }),
   /** A single object that also carries paging `meta` (GET /history/...): `{ data, total, page, pageSize }`. */
   getWithMeta: async <T>(path: string, query?: Query) => {

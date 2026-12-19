@@ -1,12 +1,10 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import Image from "next/image";
 import { NAV_SECTIONS, type ModuleKey } from "@/lib/fleet-data";
 import MockTag from "@/components/dashboard/MockTag";
 import { useT } from "@/lib/translations";
-import logoLight from "@/assets/logo-white-bg.png";
-import logoDark from "@/assets/logo-dark-bg.png";
+import BrandLogo from "@/components/BrandLogo";
 import { api } from "@/lib/api/client";
 import { useApi } from "@/lib/api/hooks";
 import { useCanOpen } from "@/lib/api/session";
@@ -193,10 +191,8 @@ function NavList({
       {/* Brand */}
       <div className="flex items-center gap-2 border-b border-neutral-100 px-5 py-4 dark:border-neutral-800">
         {/* The rail is white in light mode and near-black in dark, so the
-            logo variant swaps with the theme. */}
-        <Image src={logoLight} alt="" width={29} height={29} className="h-[29px] w-auto dark:hidden" />
-        <Image src={logoDark} alt="" width={29} height={29} className="hidden h-[29px] w-auto dark:block" />
-        <span className="text-base font-bold tracking-wide text-foreground">{t("brandName")}</span>
+            wordmark color follows the theme. */}
+        <BrandLogo tone="auto" height={34} />
       </div>
 
       <nav className="flex-1 overflow-y-auto py-2">

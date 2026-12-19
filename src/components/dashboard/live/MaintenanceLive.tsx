@@ -1,5 +1,13 @@
 "use client";
 
+// PARKED (client decision): the "work done" step after approval (workshop, cost,
+// invoice photo, next service) is dropped. Replaced by live/MaintenanceJobsLive.tsx.
+// To preview, swap MaintenanceJobsLive back to this in FleetModules' module switch.
+// Since 2026-12-15 its Edit (PATCH /maintenance/:id) and Complete
+// (POST /maintenance/:id/complete) calls are 404 on the API: records are
+// created by "Completed" on the request. Its next-service table lives on in
+// MaintenanceJobsLive.
+
 // Maintenance: work records drivers submit from the mobile app against an
 // approved request, with the invoice. Live data from GET /maintenance and the
 // next-service table from GET /maintenance/schedule. With
