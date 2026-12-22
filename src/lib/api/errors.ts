@@ -57,6 +57,10 @@ const MESSAGES: Record<string, Bi> = {
   NOT_A_MAINTENANCE_REQUEST: { en: "An expense claim cannot have a maintenance record.", ar: "لا يمكن أن يكون لمطالبة المصروفات سجل صيانة." },
   REQUEST_NOT_FOUND: { en: "That request was not found for this driver.", ar: "لم يتم العثور على هذا الطلب لهذا السائق." },
   REQUEST_NOT_APPROVED: { en: "Maintenance needs an approved request first.", ar: "تحتاج الصيانة إلى طلب معتمد أولًا." },
+  SERVICE_TYPE_EXISTS: { en: "A service type with this English name already exists.", ar: "يوجد نوع خدمة بنفس الاسم الإنجليزي." },
+  SERVICE_TYPE_NOT_FOUND: { en: "That service type does not exist or is no longer active.", ar: "نوع الخدمة هذا غير موجود أو لم يعد نشطًا." },
+  VENDOR_EXISTS: { en: "Another vendor already has this name.", ar: "يوجد مورد آخر بنفس الاسم." },
+  VENDOR_NOT_FOUND: { en: "That vendor no longer exists. Choose it again.", ar: "هذا المورد لم يعد موجودًا. اختره مرة أخرى." },
 };
 
 /** NOT_YOUR_TURN carries the request's status: say who it waits on now. */

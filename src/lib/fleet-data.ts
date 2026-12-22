@@ -151,6 +151,7 @@ export type ModuleKey =
   | "reports"
   | "users"
   | "settings"
+  | "lookups"
   | "ai-reporting";
 
 export type NavItem = {
@@ -213,6 +214,7 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { key: "users", icon: "users", label: { en: "Users & Roles", ar: "المستخدمون والصلاحيات" } },
       { key: "settings", icon: "gears", label: { en: "Settings", ar: "الإعدادات" } },
+      { key: "lookups", icon: "list", label: { en: "Lookups", ar: "القوائم المرجعية" } },
     ],
   },
 ];

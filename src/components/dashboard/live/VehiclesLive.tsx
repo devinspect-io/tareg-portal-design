@@ -3,8 +3,10 @@
 // Vehicles register on the real API: filtered/paged list, MOI-field create and
 // edit, delete. Contract: tareg-backend src/modules/vehicles/vehicles.service.ts
 // plus the 2026-12-15 changes: vehicle photo (`photoFileId`, uploaded to the
-// files service first), the Arabic plate (`plateNumberAr`, optional, unique)
-// and a required inspection expiry.
+// files service first), the Arabic plate (`plateNumberAr`, optional, unique).
+// 2026-12-20: the Arabic side of make, model, colour and body type is optional
+// (only `{ en }` is sent when there is none) and the inspection (Fahas) expiry
+// is optional again (null = not recorded).
 
 import { useMemo, useState } from "react";
 import CustomSelect from "@/components/dashboard/CustomSelect";
@@ -22,7 +24,7 @@ import { useCan } from "@/lib/api/session";
 import type { ApiVehicle, DocStatus, MoiStatus, RegistrationType, VehicleStatus } from "@/lib/api/types";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
 import { STATUS, fmtDate, fmtKm } from "@/lib/fleet-data";
-import { useT, type Bi } from "@/lib/translations";
+import { useT, type Bi, type BiOpt } from "@/lib/translations";
 import { BODY_TYPES, REGISTRATION_TYPES, VEHICLE_COLORS, VEHICLE_MAKES, VEHICLE_YEARS, plateToArabic, plateToEnglish } from "@/lib/vehicle-catalog";
 
 const PAGE_SIZE = 20;
@@ -122,6 +124,8 @@ type Form = {
 };
 
 const emptyBi = (): BiForm => ({ en: "", ar: "" });
+/** An API name (Arabic side may be null) as form state. */
+const biForm = (b: BiOpt): BiForm => ({ en: b.en, ar: b.ar ?? "" });
 
 const emptyForm = (): Form => ({
   plateNumber: "",
@@ -159,13 +163,13 @@ function toForm(v: ApiVehicle): Form {
     plateNumberAr: v.plateNumberAr ?? "",
     photoFileId: v.photoFileId ?? null,
     registrationType: v.registrationType,
-    make: { ...v.make },
-    model: { ...v.model },
+    make: biForm(v.make),
+    model: biForm(v.model),
     manufactureYear: String(v.manufactureYear),
     sequenceNumber: v.sequenceNumber,
     vin: v.vin,
-    primaryColor: { ...v.primaryColor },
-    bodyType: v.bodyType ? { ...v.bodyType } : emptyBi(),
+    primaryColor: biForm(v.primaryColor),
+    bodyType: v.bodyType ? biForm(v.bodyType) : emptyBi(),
     vehicleState: v.vehicleState,
     ownershipDate: v.ownershipDate ?? "",
     registrationIssueDate: v.registrationIssueDate,
@@ -188,8 +192,9 @@ function toForm(v: ApiVehicle): Form {
 /** Editable fields as the API expects them. `mileage` is create-only. */
 function toBody(f: Form, cities: Bi[], withMileage: boolean) {
   const city = cities.find((c) => c.en === f.cityEn)!;
-  const bodyType = f.bodyType.en.trim() || f.bodyType.ar.trim() ? { en: f.bodyType.en.trim(), ar: f.bodyType.ar.trim() } : null;
-  const trimBi = (b: BiForm) => ({ en: b.en.trim(), ar: b.ar.trim() });
+  // The Arabic side is optional: only `{ en }` goes when there is none.
+  const trimBi = (b: BiForm): { en: string; ar?: string } => (b.ar.trim() ? { en: b.en.trim(), ar: b.ar.trim() } : { en: b.en.trim() });
+  const bodyType = f.bodyType.en.trim() ? trimBi(f.bodyType) : null;
   return {
     plateNumber: f.plateNumber.trim(),
     plateNumberAr: f.plateNumberAr.replace(/\s+/g, " ").trim() || null,
@@ -206,7 +211,7 @@ function toBody(f: Form, cities: Bi[], withMileage: boolean) {
     ownershipDate: f.ownershipDate || null,
     registrationIssueDate: f.registrationIssueDate,
     registrationExpiry: f.registrationExpiry,
-    inspectionExpiry: f.inspectionExpiry,
+    inspectionExpiry: f.inspectionExpiry || null,
     inspectionStatus: f.inspectionStatus,
     insuranceStatus: f.insuranceStatus,
     insuranceExpiry: f.insuranceExpiry || null,
@@ -233,9 +238,9 @@ function Section({ title }: { title: string }) {
   );
 }
 
-function DocCell({ doc }: { doc: DocStatus }) {
+function DocCell({ doc, none }: { doc: DocStatus; none?: Bi }) {
   const { tx, language } = useT();
-  if (!doc.expiry || !doc.status) return <span className="text-neutral-400">{tx({ en: "None", ar: "لا يوجد" })}</span>;
+  if (!doc.expiry || !doc.status) return <span className="text-neutral-400">{tx(none ?? { en: "None", ar: "لا يوجد" })}</span>;
   return (
     <span className="flex items-center gap-2">
       <span className="whitespace-nowrap">{fmtDate(doc.expiry, language)}</span>
@@ -252,13 +257,16 @@ function addYears(iso: string, years: number) {
   return `${y + years}-${pad(mo)}-${pad(Math.min(d, last))}`;
 }
 
-/** Pick-list options from `{ en, ar }` pairs, plus the record's own value when it is not on the list. */
+/** Pick-list options from `{ en, ar }` pairs, plus the record's own value when it is not on the list (its Arabic side may be empty). */
 function biOptions(list: Bi[], current: BiForm, tx: (b: Bi) => string) {
-  const extra = current.en && !list.some((b) => b.en === current.en) ? [current] : [];
+  const extra = current.en && !list.some((b) => b.en === current.en) ? [{ en: current.en, ar: current.ar || current.en }] : [];
   return [...list, ...extra].map((b) => ({ value: b.en, label: tx(b) }));
 }
 
 const NO_BODY = "__none";
+
+/** An inspection expiry that was never entered (optional since 2026-12-20). */
+const NOT_RECORDED: Bi = { en: "Not recorded", ar: "غير مسجل" };
 
 const INSPECTION_YEARS: { value: string; label: Bi }[] = [
   { value: "2", label: { en: "2 years", ar: "سنتان" } },
@@ -393,7 +401,6 @@ export default function VehiclesLive() {
     } else if (vin.length !== 17) e.vin = tx({ en: "Must be exactly 17 characters", ar: "يجب أن يكون 17 خانة بالضبط" });
     if (!form.registrationIssueDate) e.registrationIssueDate = req;
     if (!form.registrationExpiry) e.registrationExpiry = req;
-    if (!form.inspectionExpiry) e.inspectionExpiry = req;
     const uid = form.actualUserIdNumber.trim();
     if (uid && !/^[12]\d{9}$/.test(uid)) e.actualUserIdNumber = tx({ en: "10 digits starting with 1 or 2", ar: "10 أرقام تبدأ بـ 1 أو 2" });
     if (!form.cityEn) e.city = req;
@@ -641,7 +648,7 @@ export default function VehiclesLive() {
                   <span key="m" className="whitespace-nowrap">{fmtKm(v.mileage, language)}</span>,
                   <DocCell key="r" doc={v.documents.registration} />,
                   <DocCell key="i" doc={v.documents.insurance} />,
-                  <DocCell key="n" doc={v.documents.inspection} />,
+                  <DocCell key="n" doc={v.documents.inspection} none={NOT_RECORDED} />,
                   <Status key="s" code={v.status} />,
                   ...(canManage ? [<EditButton key="e" onClick={() => openEdit(v)} label={tx({ en: "Edit vehicle", ar: "تعديل المركبة" })} />] : []),
                 ],
@@ -809,19 +816,30 @@ export default function VehiclesLive() {
           <CustomSelect value={form.inspectionStatus} onChange={(v) => set("inspectionStatus", v as MoiStatus)} options={opts(MOI_STATUSES, tx)} />
         </Field>
         <Field label={tx({ en: "Inspection date", ar: "تاريخ الفحص" })}>
-          <DatePicker value={form.inspectionDate} onChange={(v) => setInspection(v, form.inspectionYears)} />
+          <DatePicker clearable value={form.inspectionDate} onChange={(v) => setInspection(v, form.inspectionYears)} />
         </Field>
         <Field label={tx({ en: "Inspection validity", ar: "مدة صلاحية الفحص" })}>
           <CustomSelect value={form.inspectionYears} onChange={(v) => setInspection(form.inspectionDate, v)} options={opts(INSPECTION_YEARS, tx)} />
         </Field>
-        <Field label={tx({ en: "Inspection (Fahas) expiry", ar: "انتهاء الفحص الدوري" })} wide>
-          <DatePicker value={form.inspectionExpiry} onChange={(v) => set("inspectionExpiry", v)} />
+        <Field label={tx({ en: "Inspection (Fahas) expiry (optional)", ar: "انتهاء الفحص الدوري (اختياري)" })} wide>
+          <DatePicker clearable value={form.inspectionExpiry} onChange={(v) => setForm((f) => ({ ...f, inspectionExpiry: v, ...(v ? {} : { inspectionDate: "" }) }))} />
           <Err msg={shown("inspectionExpiry")} />
-          {!shown("inspectionExpiry") && (
-            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-              {tx({ en: "Required. Worked out from the inspection date and validity, or pick it directly.", ar: "مطلوب. يُحسب من تاريخ الفحص ومدة الصلاحية، أو اختره مباشرة." })}
-            </p>
-          )}
+          {!shown("inspectionExpiry") &&
+            (editing && !form.inspectionExpiry ? (
+              <p className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                {tx({
+                  en: "Not recorded yet. Add the Fahas expiry when you have it; you can still save without it.",
+                  ar: "غير مسجل بعد. أضف تاريخ انتهاء الفحص عند توفره، ويمكنك الحفظ بدونه.",
+                })}
+              </p>
+            ) : (
+              <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                {tx({
+                  en: "Optional. Worked out from the inspection date and validity, or pick it directly. Leave empty when not known.",
+                  ar: "اختياري. يُحسب من تاريخ الفحص ومدة الصلاحية، أو اختره مباشرة. اتركه فارغًا إذا لم يكن معروفًا.",
+                })}
+              </p>
+            ))}
         </Field>
 
         <Section title={tx({ en: "Assignment & status", ar: "الإسناد والحالة" })} />

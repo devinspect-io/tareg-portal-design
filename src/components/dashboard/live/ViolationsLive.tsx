@@ -15,6 +15,11 @@
 // The vehicle defaults to the driver's current one, the date to today (never
 // in the future), photos are optional. Errors: DRIVER_NOT_FOUND,
 // VEHICLE_NOT_FOUND, NO_ASSIGNED_VEHICLE.
+//
+// Categories (2026-12-20): the form picks one from GET /violation-categories
+// (sent as `category`, the server defaults to `other`); `type` stays the
+// free-text description. Lists show the category tinted by severity; older
+// violations have none (null) and show only their text.
 
 import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence } from "framer-motion";
@@ -29,7 +34,8 @@ import { ActionButton, ActionDialog, Dialog, DriverCell, Fact, FormError, LiveSt
 import { api } from "@/lib/api/client";
 import { useApi, useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
-import type { ApiDriver, ApiViolation, NewViolation, RecordSummary, ViolationStatus } from "@/lib/api/types";
+import type { ApiDriver, ApiViolation, NewViolation, RecordSummary, ViolationCategory, ViolationStatus } from "@/lib/api/types";
+import { CategoryBadge, SEVERITY, useViolationCategories } from "@/components/dashboard/live/ViolationCategory";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
 import { fmtDate, fmtSAR, todayISO } from "@/lib/fleet-data";
 import { useT, type Bi } from "@/lib/translations";
@@ -113,16 +119,23 @@ function DriverSummary({ r, onClear }: { r: DriverRecord | undefined; onClear: (
 /** Vehicle choice meaning "the driver's current vehicle" (the API's default). */
 const CURRENT_VEHICLE = "__current";
 
-type Draft = { driverId: string; vehicleId: string; date: string; type: string; location: string; fine: number; photos: Attached[] };
+type Draft = { driverId: string; vehicleId: string; date: string; category: ViolationCategory | ""; type: string; location: string; fine: number; photos: Attached[] };
 
 function LogViolation({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
   const { tx, language } = useT();
-  const [draft, setDraft] = useState<Draft>({ driverId: "", vehicleId: CURRENT_VEHICLE, date: todayISO(), type: "", location: "", fine: NaN, photos: [] });
+  const [draft, setDraft] = useState<Draft>({ driverId: "", vehicleId: CURRENT_VEHICLE, date: todayISO(), category: "", type: "", location: "", fine: NaN, photos: [] });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const drivers = useApi(() => api.page<ApiDriver>("/drivers", { pageSize: 100 }), "drivers");
   const { vehicleOptions } = useFleetOptions();
+  const categories = useViolationCategories();
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
+  const categoryOptions = categories.list.map((c) => ({ value: c.key, label: `${tx(c.label)} (${tx(SEVERITY[c.severity].label)})` }));
+  // Picking a category fills an empty description with its name (still editable).
+  const pickCategory = (key: string) => {
+    const c = categories.byKey[key as ViolationCategory];
+    setDraft((d) => ({ ...d, category: key as ViolationCategory, type: d.type.trim() || !c ? d.type : tx(c.label) }));
+  };
 
   const driverOptions = (drivers.data?.items ?? []).map((d) => ({ value: d.id, label: `${tx(d.name)} (${d.employeeNo})` }));
   const driver = drivers.data?.items.find((d) => d.id === draft.driverId);
@@ -158,6 +171,7 @@ function LogViolation({ open, onClose, onSaved }: { open: boolean; onClose: () =
       driverId: draft.driverId,
       ...(draft.vehicleId !== CURRENT_VEHICLE ? { vehicleId: draft.vehicleId } : {}),
       date: draft.date,
+      ...(draft.category ? { category: draft.category } : {}),
       type,
       location,
       fine: draft.fine,
@@ -167,7 +181,7 @@ function LogViolation({ open, onClose, onSaved }: { open: boolean; onClose: () =
     setError(null);
     try {
       await api.post<ApiViolation>("/violations", body);
-      setDraft({ driverId: "", vehicleId: CURRENT_VEHICLE, date: todayISO(), type: "", location: "", fine: NaN, photos: [] });
+      setDraft({ driverId: "", vehicleId: CURRENT_VEHICLE, date: todayISO(), category: "", type: "", location: "", fine: NaN, photos: [] });
       onSaved();
     } catch (e) {
       setError(e);
@@ -200,8 +214,12 @@ function LogViolation({ open, onClose, onSaved }: { open: boolean; onClose: () =
       <Field label={tx({ en: "Fine", ar: "الغرامة" })}>
         <NumberInput value={draft.fine} onChange={(v) => set({ fine: v })} suffix={language === "ar" ? "ر.س" : "SAR"} />
       </Field>
-      <Field label={tx({ en: "Violation", ar: "المخالفة" })}>
-        <TextInput value={draft.type} onChange={(v) => set({ type: v })} placeholder={tx({ en: "e.g. Speeding", ar: "مثال: تجاوز السرعة" })} />
+      <Field label={tx({ en: "Category", ar: "الفئة" })}>
+        <CustomSelect value={draft.category} onChange={pickCategory} options={categoryOptions} placeholder={tx({ en: "Choose a category (Other if left empty)", ar: "اختر الفئة (أخرى إذا تُركت فارغة)" })} />
+        <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">{tx({ en: "The severity counts in the driver's rating.", ar: "تُحتسب درجة الخطورة في تقييم السائق." })}</p>
+      </Field>
+      <Field label={tx({ en: "Description", ar: "الوصف" })}>
+        <TextInput value={draft.type} onChange={(v) => set({ type: v })} placeholder={tx({ en: "e.g. Speeding 140 in a 120 zone", ar: "مثال: سرعة 140 في منطقة 120" })} />
       </Field>
       <Field label={tx({ en: "Location", ar: "الموقع" })}>
         <TextInput value={draft.location} onChange={(v) => set({ location: v })} placeholder={tx({ en: "e.g. King Fahd Rd, Riyadh", ar: "مثال: طريق الملك فهد، الرياض" })} />
@@ -220,6 +238,7 @@ function LogViolation({ open, onClose, onSaved }: { open: boolean; onClose: () =
 
 function Detail({ v, canManage, onClose, onPay, onZoom }: { v: ApiViolation; canManage: boolean; onClose: () => void; onPay: () => void; onZoom: (i: number) => void }) {
   const { tx, language } = useT();
+  const { byKey } = useViolationCategories();
   return (
     <Dialog wide title={`${tx({ en: "Violation", ar: "مخالفة" })} ${v.ref}`} onClose={onClose}>
       <div className="space-y-5 overflow-y-auto px-5 py-5">
@@ -238,6 +257,16 @@ function Detail({ v, canManage, onClose, onPay, onZoom }: { v: ApiViolation; can
           </Fact>
           <Fact label={tx({ en: "Vehicle", ar: "المركبة" })}>
             <VehicleCell vehicle={v.vehicle} />
+          </Fact>
+          <Fact label={tx({ en: "Category", ar: "الفئة" })}>
+            {v.category ? (
+              <span className="flex flex-wrap items-center gap-1.5">
+                <CategoryBadge category={v.category} byKey={byKey} />
+                {byKey[v.category] && <span className="text-xs font-normal text-neutral-500">{tx(SEVERITY[byKey[v.category]!.severity].label)}</span>}
+              </span>
+            ) : (
+              <span className="font-normal text-neutral-400">{tx({ en: "Uncategorised (recorded earlier)", ar: "بدون فئة (مسجلة سابقًا)" })}</span>
+            )}
           </Fact>
           <Fact label={tx({ en: "Violation", ar: "المخالفة" })} wide>
             {v.type}
@@ -282,11 +311,14 @@ export default function ViolationsLive() {
     JSON.stringify([status, vehicleId, driverId, from, to, q, page]),
   );
   const { vehicleOptions, driverOptions } = useFleetOptions();
+  const categories = useViolationCategories();
 
   // Export: every violation for the current filters, dates as yyyy-mm-dd and fines as plain numbers.
   const exportColumns: ExportColumn<ApiViolation>[] = [
     { header: { en: "Ref.", ar: "المرجع" }, value: (v) => v.ref },
     { header: { en: "Date", ar: "التاريخ" }, value: (v) => v.date },
+    { header: { en: "Category", ar: "الفئة" }, value: (v) => (v.category ? tx(categories.byKey[v.category]?.label ?? { en: v.category, ar: v.category }) : "") },
+    { header: { en: "Severity", ar: "الخطورة" }, value: (v) => (v.category && categories.byKey[v.category] ? tx(SEVERITY[categories.byKey[v.category]!.severity].label) : "") },
     { header: { en: "Violation", ar: "المخالفة" }, value: (v) => v.type },
     { header: { en: "Driver", ar: "السائق" }, value: (v) => (v.driver ? tx(v.driver.name) : "") },
     { header: { en: "Vehicle", ar: "المركبة" }, value: (v) => v.vehicle?.plateNumber },
@@ -472,7 +504,14 @@ export default function ViolationsLive() {
                   {v.ref}
                 </button>,
                 fmtDate(v.date, language),
-                <span key="t" className="min-w-40 whitespace-normal">{v.type}</span>,
+                <span key="t" className="block min-w-40 whitespace-normal">
+                  {v.category && (
+                    <span className="mb-1 block">
+                      <CategoryBadge category={v.category} byKey={categories.byKey} />
+                    </span>
+                  )}
+                  {v.type}
+                </span>,
                 <DriverCell key="d" driver={v.driver} />,
                 <VehicleCell key="veh" vehicle={v.vehicle} />,
                 v.location,

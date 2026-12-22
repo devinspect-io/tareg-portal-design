@@ -80,6 +80,8 @@ type DatePickerProps = {
   id?: string;
   value: string; // yyyy-mm-dd
   onChange: (iso: string) => void;
+  /** Adds a "Clear" button next to "Today" (optional dates): sends "". */
+  clearable?: boolean;
 };
 
 /**
@@ -88,7 +90,7 @@ type DatePickerProps = {
  * mechanics), trimmed to date-only and re-themed to Tareg' blue/orange
  * (+ dark) palette.
  */
-export default function DatePicker({ id, value, onChange }: DatePickerProps) {
+export default function DatePicker({ id, value, onChange, clearable = false }: DatePickerProps) {
   const { tx, language } = useT();
   const selectedDate = value ? fromISO(value) : null;
   const [open, setOpen] = useState(false);
@@ -235,13 +237,27 @@ export default function DatePicker({ id, value, onChange }: DatePickerProps) {
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => pick(new Date())}
-              className="mt-2 w-full rounded-md py-1.5 text-center text-xs font-semibold text-prime-600 transition-colors hover:bg-prime-50 dark:hover:bg-prime-950/40"
-            >
-              {tx({ en: "Today", ar: "اليوم" })}
-            </button>
+            <div className="mt-2 flex gap-1">
+              <button
+                type="button"
+                onClick={() => pick(new Date())}
+                className="flex-1 rounded-md py-1.5 text-center text-xs font-semibold text-prime-600 transition-colors hover:bg-prime-50 dark:hover:bg-prime-950/40"
+              >
+                {tx({ en: "Today", ar: "اليوم" })}
+              </button>
+              {clearable && value && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange("");
+                    setOpen(false);
+                  }}
+                  className="flex-1 rounded-md py-1.5 text-center text-xs font-semibold text-neutral-500 transition-colors hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-700/60"
+                >
+                  {tx({ en: "Clear", ar: "مسح" })}
+                </button>
+              )}
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -1,15 +1,18 @@
 "use client";
 
 // Drivers register on the real API: paged list with search and filters,
-// stats, and create / edit / delete in a modal.
+// stats, and create / edit / delete in a modal. Clicking a name opens the
+// driver profile with the rating card (GET /drivers/:id/rating, 2026-12-20).
 
 import { useCallback, useMemo, useState } from "react";
+import { AnimatePresence } from "framer-motion";
 import CustomSelect from "@/components/dashboard/CustomSelect";
 import DatePicker from "@/components/dashboard/DatePicker";
 import DataTable, { Badge } from "@/components/dashboard/DataTable";
 import { Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
 import { EditButton, Field, FilterBar, PasswordInput, RecordModal, TextInput, Toast, Toggle } from "@/components/dashboard/RecordTools";
-import { FormError, LiveState, Pager, Refreshing, useDebounced } from "@/components/dashboard/live/LiveKit";
+import { Dialog, Fact, FormError, LiveState, Pager, Refreshing, useDebounced } from "@/components/dashboard/live/LiveKit";
+import DriverRatingCard from "@/components/dashboard/live/DriverRating";
 import { api } from "@/lib/api/client";
 import { fieldErrors } from "@/lib/api/errors";
 import { useApi, useApiPage } from "@/lib/api/hooks";
@@ -148,6 +151,8 @@ export default function DriversLive() {
   const [formError, setFormError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [profile, setProfile] = useState<ApiDriver | null>(null);
+  const closeProfile = useCallback(() => setProfile(null), []);
   const [login, setLogin] = useState<Login>(EMPTY_LOGIN);
   // Set when the driver was saved but its login was not: Save then retries the
   // login only (and keeps the driver's edits), instead of adding a second driver.
@@ -333,7 +338,9 @@ export default function DriversLive() {
       key: d.id,
       cells: [
         <div key="n">
-          <div className="font-semibold text-foreground">{tx(d.name)}</div>
+          <button type="button" onClick={() => setProfile(d)} className="text-start font-semibold text-prime-600 hover:underline dark:text-prime-400">
+            {tx(d.name)}
+          </button>
           <div dir="ltr" className="text-xs text-neutral-500 dark:text-neutral-400 text-start">
             {d.employeeNo}
           </div>
@@ -606,12 +613,73 @@ export default function DriversLive() {
         <FormError error={formError} />
       </RecordModal>
 
+      <AnimatePresence>
+        {profile && (
+          <DriverProfile
+            key="profile"
+            d={profile}
+            onClose={closeProfile}
+            onEdit={
+              canManage
+                ? () => {
+                    const d = profile;
+                    setProfile(null);
+                    openModal(d);
+                  }
+                : undefined
+            }
+          />
+        )}
+      </AnimatePresence>
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }
 
 /** Expiry date plus the server-computed status pill. */
+/** Driver profile: identity, documents, vehicle and the rating card. */
+function DriverProfile({ d, onClose, onEdit }: { d: ApiDriver; onClose: () => void; onEdit?: () => void }) {
+  const { tx, language } = useT();
+  return (
+    <Dialog wide title={tx(d.name)} onClose={onClose}>
+      <div className="space-y-5 overflow-y-auto px-5 py-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Fact label={tx({ en: "Employee no.", ar: "الرقم الوظيفي" })}>
+            <span dir="ltr">{d.employeeNo}</span>
+          </Fact>
+          <Fact label={tx({ en: "Phone", ar: "الجوال" })}>
+            <span dir="ltr">{d.phone}</span>
+          </Fact>
+          <Fact label={d.idType === "national" ? tx({ en: "National ID", ar: "هوية وطنية" }) : tx({ en: "Iqama", ar: "إقامة" })}>
+            <span dir="ltr" className="font-mono text-xs">{d.idNumber}</span>
+          </Fact>
+          <Fact label={tx({ en: "Nationality", ar: "الجنسية" })}>{tx(d.nationality)}</Fact>
+          <Fact label={tx({ en: "License expiry", ar: "انتهاء الرخصة" })}>
+            <DocCell doc={d.documents.license} language={language} />
+          </Fact>
+          <Fact label={tx({ en: "ID / Iqama expiry", ar: "انتهاء الهوية / الإقامة" })}>
+            <DocCell doc={d.documents.id} language={language} />
+          </Fact>
+          <Fact label={tx({ en: "Vehicle", ar: "المركبة" })}>
+            {d.currentVehicle ? <span dir="ltr">{d.currentVehicle.plateNumber}</span> : <span className="font-normal text-neutral-400">{tx({ en: "No vehicle", ar: "بدون مركبة" })}</span>}
+          </Fact>
+          <Fact label={tx({ en: "Status", ar: "الحالة" })}>
+            <Status code={d.status} />
+          </Fact>
+        </div>
+        <DriverRatingCard driverId={d.id} />
+      </div>
+      {onEdit && (
+        <div className="flex justify-end border-t border-neutral-100 px-5 py-4 dark:border-neutral-800">
+          <button onClick={onEdit} className="rounded-lg bg-prime-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-prime-500">
+            {tx({ en: "Edit driver", ar: "تعديل السائق" })}
+          </button>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
 function DocCell({ doc, language }: { doc: ApiDriver["documents"]["license"]; language: "en" | "ar" }) {
   if (!doc.expiry) return <span className="text-neutral-400">-</span>;
   const code: StatusCode | null = doc.status && doc.status !== "valid" ? doc.status : null;

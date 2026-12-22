@@ -2,7 +2,7 @@
 // records the API presents, not the portal's mock types in fleet-data.ts.
 // Dates are "yyyy-mm-dd"; timestamps are ISO strings.
 
-import type { Bi } from "@/lib/translations";
+import type { Bi, BiOpt } from "@/lib/translations";
 
 export type Paged<T> = { items: T[]; total: number; page: number; pageSize: number };
 
@@ -61,8 +61,9 @@ export type RecordSummary = { id: string; name: Bi; employeeNo: string };
 export type VehicleSummary = {
   id: string;
   plateNumber: string;
-  make: Bi;
-  model: Bi;
+  /** Arabic side optional since 2026-12-20 (null when not entered). */
+  make: BiOpt;
+  model: BiOpt;
   /** Optional on older API builds. */
   plateNumberAr?: string | null;
   /** The vehicle photo (file id), or null. */
@@ -80,18 +81,19 @@ export type ApiVehicle = Entity & {
   /** The vehicle photo (a file id uploaded by the same user), or null. */
   photoFileId: string | null;
   registrationType: RegistrationType;
-  make: Bi;
-  model: Bi;
+  /** Make, model, colour and body type: `{ en }` is enough, `ar` is null when not sent (2026-12-20). */
+  make: BiOpt;
+  model: BiOpt;
   manufactureYear: number;
   sequenceNumber: string;
   vin: string;
-  primaryColor: Bi;
-  bodyType: Bi | null;
+  primaryColor: BiOpt;
+  bodyType: BiOpt | null;
   vehicleState: "valid" | "invalid";
   ownershipDate: string | null;
   registrationIssueDate: string;
   registrationExpiry: string;
-  /** Required on create and can't be cleared on update; older records may still hold null. */
+  /** Optional again since 2026-12-20: null when not recorded. */
   inspectionExpiry: string | null;
   inspectionStatus: MoiStatus;
   insuranceStatus: MoiStatus;
@@ -204,6 +206,9 @@ export type ApiApproval = Entity & {
   waitingOn: "assistant" | "fleetManager" | null;
   /** Where the driver takes the vehicle, set (optionally) on approve. A later approver's supplier replaces an earlier one. */
   supplier: ApprovalSupplier | null;
+  /** The service the driver picked (GET /service-types), or null. Optional on older API builds. */
+  serviceTypeId?: string | null;
+  serviceType?: { id: string; name: BiOpt; icon: string | null } | null;
   canApprove: boolean;
   canReject: boolean;
   canClose: boolean;
@@ -290,11 +295,14 @@ export type ApiAccident = Entity & {
   status: IncidentStatus;
   notes: string | null;
   closedAt: string | null;
+  /** Whether the driver was at fault: null = not decided. Only true counts in the driver rating. */
+  atFault: boolean | null;
   vehicle: VehicleSummary | null;
   driver: RecordSummary | null;
 };
 
-export type AccidentPatch = Partial<Pick<ApiAccident, "description" | "reference" | "cost" | "notes">>;
+/** `atFault` may still change after the accident is closed, as long as it is sent on its own. */
+export type AccidentPatch = Partial<Pick<ApiAccident, "description" | "reference" | "cost" | "notes" | "atFault">>;
 
 export type ViolationStatus = "unpaid" | "paid";
 
@@ -303,7 +311,10 @@ export type ApiViolation = Entity & {
   date: string;
   vehicleId: string;
   driverId: string;
+  /** Free-text description. */
   type: string;
+  /** null on violations recorded before categories existed (2026-12-20). */
+  category: ViolationCategory | null;
   location: string;
   fine: number;
   photos: string[];
@@ -317,7 +328,13 @@ export type ApiViolation = Entity & {
  * A violation recorded by the office (POST /violations, needs violations:manage).
  * `vehicleId` defaults to the driver's current vehicle, `date` to today (never in the future).
  */
-export type NewViolation = { driverId: string; vehicleId?: string; date?: string; type: string; location: string; fine: number; photos?: string[] };
+export type NewViolation = { driverId: string; vehicleId?: string; date?: string; type: string; category?: ViolationCategory; location: string; fine: number; photos?: string[] };
+
+export type ViolationCategory = "speeding" | "redLight" | "mobilePhone" | "carelessDriving" | "noSeatbelt" | "wrongLane" | "parking" | "other";
+export type ViolationSeverity = "high" | "medium" | "low";
+
+/** GET /violation-categories (not paged). */
+export type ApiViolationCategory = { key: ViolationCategory; severity: ViolationSeverity; label: Bi };
 
 export type ComplianceDocument = "license" | "nationalId" | "iqama" | "registration" | "insurance" | "inspection";
 
@@ -429,27 +446,96 @@ export type ApiDashboardSummary = {
   } | null;
 };
 
-// ---------- Not on the API yet (backend asks): the portal is built ahead ----------
+// ---------- Lookups (2026-12-20) ----------
 
-export type ExpenseCategory = "maintenance" | "spareParts" | "tyres" | "battery" | "repair" | "other";
+/** GET /service-types: flat lookup for the driver's request screen. `icon` is a name (see ServiceTypeIcon) or null. */
+export type ApiServiceType = Entity & { name: BiOpt; icon: string | null; active: boolean };
 
-/** A supplier's invoice entered by hand (POST /expenses), with the supplier's PDF attached. Not linked to maintenance. */
+/** GET /vendors (paged, active only): the searchable vendor dropdown. */
+export type ApiVendor = { id: string; name: string; active: boolean };
+
+// ---------- Expenses (2026-12-20) ----------
+
+export type ExpenseCategory = "fuel" | "tolls" | "parking" | "carWash" | "governmentFees" | "finePayment" | "maintenance" | "other";
+export type PaymentMethod = "cash" | "card" | "bankTransfer" | "pettyCash";
+
+/** An office expense invoice. `amount` is before VAT; `vatAmount` and `total` are worked out by the server from the invoice's own `vatRate`. */
 export type ApiExpense = Entity & {
+  ref: string;
+  date: string;
+  category: ExpenseCategory;
+  amount: number;
+  /** Percent on this invoice (15, 10, 5...), or null for no VAT. */
+  vatRate: number | null;
+  vatAmount: number;
+  total: number;
+  vehicleId: string | null;
+  driverId: string | null;
+  vendorId: string | null;
+  paymentMethod: PaymentMethod | null;
+  receiptNumber: string | null;
+  /** File ids (PDF or photos of the invoice): at least one. */
+  attachments: string[];
+  notes: string | null;
+  vehicle: VehicleSummary | null;
+  driver: RecordSummary | null;
+  vendor: ApiVendor | null;
+};
+
+/** POST /expenses body (PATCH takes any subset). */
+export type ExpenseInput = Pick<ApiExpense, "date" | "category" | "amount" | "vatRate" | "vehicleId" | "driverId" | "vendorId" | "paymentMethod" | "receiptNumber" | "attachments" | "notes">;
+
+// ---------- Driver rating (2026-12-20) ----------
+
+export type RatingLevel = "good" | "average" | "poor";
+
+/** GET /drivers/:id/rating: score out of 100 over the last 12 months. */
+export type ApiDriverRating = {
+  driverId: string;
+  score: number;
+  level: RatingLevel;
+  period: { from: string; to: string };
+  breakdown: {
+    violations: { total: number; high: number; medium: number; low: number };
+    unpaidFines: { count: number; amount: number };
+    totalFines: number;
+    atFaultAccidents: number;
+    accidents: number;
+  };
+  pointsOff: { violations: number; unpaidFines: number; totalFines: number; accidents: number };
+};
+
+/** GET /ratings/rules: the points table behind the score. */
+export type ApiRatingRules = {
+  windowDays: number;
+  perViolation: Record<ViolationSeverity, number>;
+  perUnpaidFine: number;
+  finesStep: number;
+  perFinesStep: number;
+  maxFinesPoints: number;
+  perAtFaultAccident: number;
+  levels: { good: number; average: number };
+};
+
+// ---------- PARKED: the built-ahead invoice contract (live/InvoicesLive.tsx, parked 2026-12-22) ----------
+
+export type ParkedInvoiceCategory = "maintenance" | "spareParts" | "tyres" | "battery" | "repair" | "other";
+
+/** PARKED: the guessed contract the first invoices screen was built against. The shipped one is ApiExpense above. */
+export type ParkedInvoice = Entity & {
   ref: string;
   date: string;
   supplierName: string;
   invoiceNo: string;
   amount: number;
-  category: ExpenseCategory;
+  category: ParkedInvoiceCategory;
   vehicleId: string | null;
   note: string | null;
-  /** File ids (the supplier's invoice PDF, or photos). */
   files: string[];
   vehicle: VehicleSummary | null;
 };
 
-export type NewExpense = Pick<ApiExpense, "date" | "supplierName" | "invoiceNo" | "amount" | "category" | "vehicleId" | "note" | "files">;
-
+export type NewParkedInvoice = Pick<ParkedInvoice, "date" | "supplierName" | "invoiceNo" | "amount" | "category" | "vehicleId" | "note" | "files">;
 
 /** A message the office sends to drivers' apps (POST /notifications). */
 export type NewDriverNotification = { audience: "all" | "drivers"; driverIds: string[]; title: string; body: string };

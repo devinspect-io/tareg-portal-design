@@ -103,6 +103,8 @@ export function useCanOpen() {
   return (key: string) => {
     if (key === "users") return can("users:view") || can("roles:view");
     if (key === "ai-reporting") return can("reports:view");
+    // Lookups (service types) are managed by whoever manages maintenance.
+    if (key === "lookups") return can("maintenance:manage");
     return can(`${key}:view`);
   };
 }

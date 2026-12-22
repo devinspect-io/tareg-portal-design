@@ -4,10 +4,15 @@
 // Najm / police reference. Live data from GET /accidents; the fleet team adds
 // cost and notes, then starts and closes them ("accidents:manage"). A closed
 // accident is locked. No create here.
+//
+// At fault (2026-12-20): Yes / No / Not decided, PATCH /accidents/:id with
+// `{ atFault }` sent on its own, which the server allows even after the
+// accident is closed (fault often comes later from Najm). Only "Yes" counts in
+// the driver's rating.
 
 import { useCallback, useState } from "react";
 import { AnimatePresence } from "framer-motion";
-import DataTable from "@/components/dashboard/DataTable";
+import DataTable, { Badge } from "@/components/dashboard/DataTable";
 import { Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
 import { EditButton, Field, FilterBar, NumberInput, RecordModal, TextArea, TextInput, Toast } from "@/components/dashboard/RecordTools";
 import { FileGallery, FileLightbox, FileThumbs } from "@/components/dashboard/live/Evidence";
@@ -27,6 +32,7 @@ import {
   useFleetOptions,
 } from "@/components/dashboard/live/LiveKit";
 import { api } from "@/lib/api/client";
+import { errorText } from "@/lib/api/errors";
 import { useApi, useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
 import type { AccidentPatch, ApiAccident } from "@/lib/api/types";
@@ -53,6 +59,74 @@ function Actions({ a, onAct, onEdit, size = "sm" }: { a: ApiAccident; onAct: (x:
   );
 }
 
+const FAULT: { value: boolean | null; label: { en: string; ar: string }; on: string }[] = [
+  { value: true, label: { en: "Yes", ar: "نعم" }, on: "bg-red-600 text-white" },
+  { value: false, label: { en: "No", ar: "لا" }, on: "bg-green-600 text-white" },
+  { value: null, label: { en: "Not decided", ar: "لم يُحدد" }, on: "bg-neutral-600 text-white dark:bg-neutral-500" },
+];
+
+const faultLabel = (v: boolean | null | undefined) => FAULT.find((f) => f.value === (v ?? null))!.label;
+
+/** Was the driver at fault: a read-only pill in lists. */
+function FaultPill({ value }: { value: boolean | null | undefined }) {
+  const { tx } = useT();
+  if (value === true) return <Badge label={tx(faultLabel(true))} tone="bad" />;
+  if (value === false) return <Badge label={tx(faultLabel(false))} tone="good" />;
+  return <span className="text-xs text-neutral-400">{tx(faultLabel(null))}</span>;
+}
+
+/**
+ * Yes / No / Not decided. Saves straight away with `{ atFault }` alone, so it
+ * also works on a closed accident.
+ */
+function AtFaultControl({ a, canManage, onSaved }: { a: ApiAccident; canManage: boolean; onSaved: (updated: ApiAccident) => void }) {
+  const { tx } = useT();
+  const [busy, setBusy] = useState<boolean | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const current = a.atFault ?? null;
+  if (!canManage) return <FaultPill value={current} />;
+
+  async function choose(value: boolean | null) {
+    if (value === current || busy !== undefined) return;
+    setBusy(value);
+    setError(null);
+    try {
+      const patch: AccidentPatch = { atFault: value };
+      onSaved(await api.patch<ApiAccident>(`/accidents/${a.id}`, patch));
+    } catch (e) {
+      setError(errorText(e, tx));
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
+  return (
+    <span className="block">
+      <span role="radiogroup" aria-label={tx({ en: "Driver at fault", ar: "السائق مخطئ" })} className="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-800">
+        {FAULT.map((f) => {
+          const selected = f.value === current;
+          return (
+            <button
+              key={String(f.value)}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={busy !== undefined}
+              onClick={() => void choose(f.value)}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-wait ${
+                selected ? f.on : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700"
+              } ${busy === f.value ? "opacity-60" : ""}`}
+            >
+              {tx(f.label)}
+            </button>
+          );
+        })}
+      </span>
+      {error && <span className="mt-1 block text-xs font-normal text-red-600 dark:text-red-400">{error}</span>}
+    </span>
+  );
+}
+
 function Detail({
   a,
   canManage,
@@ -60,6 +134,7 @@ function Detail({
   onAct,
   onEdit,
   onZoom,
+  onChanged,
 }: {
   a: ApiAccident;
   canManage: boolean;
@@ -67,6 +142,7 @@ function Detail({
   onAct: (x: Action) => void;
   onEdit: () => void;
   onZoom: (i: number) => void;
+  onChanged: (updated: ApiAccident) => void;
 }) {
   const { tx, language } = useT();
   return (
@@ -89,6 +165,14 @@ function Detail({
             <VehicleCell vehicle={a.vehicle} />
           </Fact>
           {a.closedAt && <Fact label={tx({ en: "Closed on", ar: "تاريخ الإغلاق" })}>{fmtDate(a.closedAt, language)}</Fact>}
+          <Fact label={tx({ en: "Driver at fault", ar: "السائق مخطئ" })} wide>
+            <span className="flex flex-wrap items-center gap-3">
+              <AtFaultControl a={a} canManage={canManage} onSaved={onChanged} />
+              <span className="text-xs font-normal text-neutral-500 dark:text-neutral-400">
+                {tx({ en: "Usually settled later by Najm. Only Yes counts in the driver's rating.", ar: "يُحدد غالبًا لاحقًا من نجم. فقط نعم تُحتسب في تقييم السائق." })}
+              </span>
+            </span>
+          </Fact>
           <Fact label={tx({ en: "Location", ar: "الموقع" })} wide>
             {a.location}
           </Fact>
@@ -103,7 +187,7 @@ function Detail({
         </div>
         {a.status === "closed" && (
           <p className="rounded-lg bg-neutral-50 px-3 py-2.5 text-xs text-neutral-500 dark:bg-neutral-800/60 dark:text-neutral-400">
-            {tx({ en: "This accident is closed and locked.", ar: "هذا الحادث مغلق ومقفل." })}
+            {tx({ en: "This accident is closed and locked. Only the at-fault decision can still change.", ar: "هذا الحادث مغلق ومقفل. يمكن فقط تغيير تحديد الخطأ." })}
           </p>
         )}
       </div>
@@ -218,6 +302,7 @@ export default function AccidentsLive() {
     { header: { en: "Photos", ar: "الصور" }, value: (a) => a.photos.length },
     { header: { en: "Najm report", ar: "تقرير نجم" }, value: (a) => a.reference },
     { header: { en: "Cost (SAR)", ar: "التكلفة (ر.س)" }, value: (a) => a.cost },
+    { header: { en: "Driver at fault", ar: "السائق مخطئ" }, value: (a) => tx(faultLabel(a.atFault)) },
     { header: { en: "Status", ar: "الحالة" }, value: (a) => tx(STATUS[a.status].label) },
     { header: { en: "Notes", ar: "ملاحظات" }, value: (a) => a.notes },
   ];
@@ -310,6 +395,7 @@ export default function AccidentsLive() {
               tx({ en: "Photos", ar: "الصور" }),
               tx({ en: "Najm report", ar: "تقرير نجم" }),
               tx({ en: "Cost", ar: "التكلفة" }),
+              tx({ en: "At fault", ar: "مخطئ" }),
               tx({ en: "Status", ar: "الحالة" }),
               "",
             ]}
@@ -327,6 +413,7 @@ export default function AccidentsLive() {
                 <FileThumbs key="ph" ids={a.photos} onOpen={() => setLightbox({ ids: a.photos, start: 0 })} />,
                 <span key="r" dir="ltr" className="font-mono text-xs">{a.reference || "-"}</span>,
                 a.cost === null ? "-" : fmtSAR(a.cost, language),
+                <FaultPill key="af" value={a.atFault} />,
                 <Status key="s" code={a.status} />,
                 canManage && a.status !== "closed" ? (
                   <span key="a" className="flex items-center gap-1">
@@ -347,7 +434,16 @@ export default function AccidentsLive() {
 
       <AnimatePresence>
         {detail && (
-          <Detail key="detail" a={detail} canManage={canManage} onClose={closeDetail} onAct={setAction} onEdit={() => setEditing(detail)} onZoom={(i) => setLightbox({ ids: detail.photos, start: i })} />
+          <Detail
+            key="detail"
+            a={detail}
+            canManage={canManage}
+            onClose={closeDetail}
+            onAct={setAction}
+            onEdit={() => setEditing(detail)}
+            onZoom={(i) => setLightbox({ ids: detail.photos, start: i })}
+            onChanged={(updated) => changed(updated, tx({ en: "At fault updated", ar: "تم تحديث تحديد الخطأ" }))}
+          />
         )}
         {action && (
           <ActionDialog

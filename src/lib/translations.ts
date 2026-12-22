@@ -141,10 +141,18 @@ export type TranslationKey = keyof Translations;
 /** A value in both languages, for data that isn't a fixed UI string. */
 export type Bi = { en: string; ar: string };
 
+/**
+ * A name from the API whose Arabic side is optional (vehicle make, model,
+ * colour, body type, service types since 2026-12-20): `ar` comes back null
+ * when it was never entered. `tx()` shows the English side then.
+ */
+export type BiOpt = { en: string; ar: string | null };
+
 /** `const { t, tx, language } = useT();`: `t("signIn")` for UI strings, `tx(bi)` for data. */
 export function useT() {
   const { language } = useLanguage();
   const t = <K extends TranslationKey>(key: K): Translations[K] => dict[language][key];
-  const tx = (value: Bi) => value[language];
+  // A missing Arabic side (BiOpt) falls back to the English one.
+  const tx = (value: Bi | BiOpt) => value[language] || value.en || "";
   return { t, tx, language };
 }

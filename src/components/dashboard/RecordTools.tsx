@@ -156,14 +156,38 @@ export function PasswordInput({ value, onChange, placeholder }: { value: string;
   );
 }
 
-export function NumberInput({ value, onChange, suffix, disabled }: { value: number; onChange: (v: number) => void; suffix?: string; disabled?: boolean }) {
+/**
+ * `step="any"` for amounts with halalas (the default step of 1 makes the
+ * browser refuse "200.5" on submit). `emptyAsNaN` reports a cleared box as NaN
+ * instead of 0, so a required amount can tell "empty" from zero.
+ */
+export function NumberInput({
+  value,
+  onChange,
+  suffix,
+  disabled,
+  step,
+  max,
+  emptyAsNaN = false,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  suffix?: string;
+  disabled?: boolean;
+  step?: number | "any";
+  max?: number;
+  emptyAsNaN?: boolean;
+}) {
   return (
     <div className="relative">
       <input
         type="number"
         min={0}
+        step={step}
+        max={max}
+        inputMode={step === "any" ? "decimal" : undefined}
         value={Number.isFinite(value) ? value : ""}
-        onChange={(e) => onChange(Number(e.target.value))}
+        onChange={(e) => onChange(emptyAsNaN && e.target.value === "" ? NaN : Number(e.target.value))}
         disabled={disabled}
         className={`${inputClass} ${suffix ? "pe-14" : ""} ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
       />

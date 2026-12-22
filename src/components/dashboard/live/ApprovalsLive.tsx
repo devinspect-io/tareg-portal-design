@@ -14,6 +14,7 @@ import { AnimatePresence } from "framer-motion";
 import DataTable from "@/components/dashboard/DataTable";
 import { ApprovalChain, Block, Page, Status, toggleCard } from "@/components/dashboard/ModulePage";
 import { FilterBar, Toast } from "@/components/dashboard/RecordTools";
+import ServiceTypeIcon from "@/components/dashboard/ServiceTypeIcon";
 import { CompleteRequestDialog } from "@/components/dashboard/live/CompleteRequest";
 import { NO_SUPPLIER, SupplierDraftFields, SupplierInfo, supplierBody, supplierDraftOf, supplierProblem, type SupplierDraft } from "@/components/dashboard/live/SupplierFields";
 import { FileGallery, FileLightbox, FileThumbs } from "@/components/dashboard/live/Evidence";
@@ -109,6 +110,14 @@ function Detail({ a, onClose, onAct, onZoom }: { a: ApiApproval; onClose: () => 
             <Status code={a.status} />
           </Fact>
           <Fact label={tx({ en: "Request type", ar: "نوع الطلب" })}>{tx(APPROVAL_TYPE_LABEL[a.type])}</Fact>
+          {a.serviceType && (
+            <Fact label={tx({ en: "Service", ar: "الخدمة" })}>
+              <span className="flex items-center gap-1.5">
+                <ServiceTypeIcon icon={a.serviceType.icon} size={15} />
+                {tx(a.serviceType.name)}
+              </span>
+            </Fact>
+          )}
           <Fact label={tx({ en: "Estimated amount", ar: "المبلغ التقديري" })}>
             <Amount value={a.amount} className="text-base" />
           </Fact>
@@ -187,6 +196,7 @@ export default function ApprovalsLive() {
     { header: { en: "Ref.", ar: "المرجع" }, value: (a) => a.ref },
     { header: { en: "Date", ar: "التاريخ" }, value: (a) => a.date },
     { header: { en: "Request", ar: "الطلب" }, value: (a) => tx(APPROVAL_TYPE_LABEL[a.type]) },
+    { header: { en: "Service", ar: "الخدمة" }, value: (a) => (a.serviceType ? tx(a.serviceType.name) : "") },
     { header: { en: "Note", ar: "الملاحظة" }, value: (a) => a.note },
     { header: { en: "Driver", ar: "السائق" }, value: (a) => (a.driver ? tx(a.driver.name) : "") },
     { header: { en: "Vehicle", ar: "المركبة" }, value: (a) => a.vehicle?.plateNumber },
@@ -337,6 +347,12 @@ export default function ApprovalsLive() {
                 fmtDate(a.date, language),
                 <span key="r" className="block min-w-40 whitespace-normal">
                   <span className="font-medium text-foreground">{tx(APPROVAL_TYPE_LABEL[a.type])}</span>
+                  {a.serviceType && (
+                    <span className="mt-0.5 flex items-center gap-1 text-xs font-medium text-prime-700 dark:text-prime-300">
+                      <ServiceTypeIcon icon={a.serviceType.icon} size={13} />
+                      {tx(a.serviceType.name)}
+                    </span>
+                  )}
                   <span className="line-clamp-2 block text-xs text-neutral-500">{a.note}</span>
                 </span>,
                 <DriverCell key="d" driver={a.driver} />,

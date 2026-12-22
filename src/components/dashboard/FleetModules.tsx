@@ -24,8 +24,9 @@ import AccidentsLive from "@/components/dashboard/live/AccidentsLive";
 import ViolationsLive from "@/components/dashboard/live/ViolationsLive";
 import ComplianceLive from "@/components/dashboard/live/ComplianceLive";
 import HistoryLive from "@/components/dashboard/live/HistoryLive";
-import InvoicesLive from "@/components/dashboard/live/InvoicesLive";
 import SettingsLive from "@/components/dashboard/live/SettingsLive";
+import LookupsLive from "@/components/dashboard/live/LookupsLive";
+import OfficeExpensesLive from "@/components/dashboard/live/OfficeExpensesLive";
 import ReportsLive from "@/components/dashboard/live/ReportsLive";
 import { SendNotification } from "@/components/dashboard/live/SendNotification";
 import { useCan } from "@/lib/api/session";
@@ -1816,12 +1817,14 @@ export default function FleetModule({ moduleKey, onNavigate }: { moduleKey: Modu
     case "violations": return <ViolationsLive />;
     case "compliance": return <ComplianceLive />;
     case "fuel": return <FuelView />;
-    case "expenses": return <InvoicesLive />;
+    // live/InvoicesLive.tsx is PARKED (built against a guessed contract): import it and swap it back here to preview.
+    case "expenses": return <OfficeExpensesLive />;
     case "history": return <HistoryLive />;
     case "reports": return <ReportsLive />;
     case "notifications": return <NotificationsView onNavigate={onNavigate} />;
     case "users": return <UsersLive />;
     case "settings": return <SettingsLive />;
+    case "lookups": return <LookupsLive />;
     default: return null;
   }
 }

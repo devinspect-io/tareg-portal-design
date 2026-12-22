@@ -1,5 +1,11 @@
 "use client";
 
+// PARKED (2026-12-22): replaced by live/OfficeExpensesLive.tsx. This screen was
+// built ahead against a guessed contract (supplier name + invoice no.); the
+// backend shipped a different one on 2026-12-20 (vendors, VAT per invoice,
+// payment method). Kept compiling; swap it back in FleetModules' module switch
+// to preview.
+
 // Expense Invoices: supplier invoices the fleet manager enters by hand, with
 // the supplier's own invoice PDF (on their letterhead) attached. Client
 // decision: invoices are NOT created from maintenance any more (maintenance is
@@ -30,7 +36,7 @@ import { ApiError, api } from "@/lib/api/client";
 import { pendingServer } from "@/lib/api/errors";
 import { useApiPage } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/session";
-import type { ApiExpense, ExpenseCategory, NewExpense } from "@/lib/api/types";
+import type { NewParkedInvoice as NewExpense, ParkedInvoice as ApiExpense, ParkedInvoiceCategory as ExpenseCategory } from "@/lib/api/types";
 import { downloadCsv, fetchAllPages, type ExportColumn } from "@/lib/export";
 import { fmtDate, fmtSAR, todayISO } from "@/lib/fleet-data";
 import { rememberSupplier } from "@/lib/suppliers";
